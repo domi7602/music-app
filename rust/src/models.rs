@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Container-Default: Fehlt ein Feld im Kotlin-JSON (org.json entfernt Keys mit
+/// Nullwert), greift Default statt den gesamten MediaStore-Scan zu verwerfen.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Song {
     pub id: i64,
     pub title: String,
@@ -134,7 +137,10 @@ impl RepeatMode {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+/// Container-Default: Einzelne fehlende Snapshot-Felder blockieren den Poll nicht mehr.
+/// Die feld-level `default`-Marker der SleepTimer-Felder bleiben redundant erhalten.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
 pub struct PlaybackSnapshot {
     #[serde(rename = "isPlaying")]
     pub is_playing: bool,
@@ -159,7 +165,9 @@ pub struct PlaybackSnapshot {
 
 /// Ein Queue-Eintrag aus dem MediaController (JSON aus PlayerConnection).
 /// Heißt QueueEntry, um nicht mit dem Slint-generierten QueueItem zu kollidieren.
-#[derive(Debug, Clone, Deserialize)]
+/// Container-Default: Ein lückenhafter Eintrag darf nicht die ganze Queue-Liste kippen.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
 pub struct QueueEntry {
     pub index: i32,
     pub title: String,
@@ -168,7 +176,10 @@ pub struct QueueEntry {
     pub is_current: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+/// Container-Default: EqBand wird als `bands`-Element innerhalb von EqualizerState
+/// gelesen — ein unvollständiges Band darf nicht den gesamten State auf Default werfen.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
 pub struct EqBand {
     pub index: i32,
     #[serde(rename = "centerFreqHz")]
@@ -177,7 +188,10 @@ pub struct EqBand {
     pub level_mb: i32,
 }
 
+/// Container-Default: Default-derive existiert bereits; fehlende Einzelfelder im
+/// Kotlin-JSON fallen nun einzeln auf Default zurück statt via unwrap_or_default() alles zu verlieren.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
 pub struct EqualizerState {
     pub available: bool,
     pub enabled: bool,
