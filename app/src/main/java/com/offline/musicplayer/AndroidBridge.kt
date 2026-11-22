@@ -289,6 +289,32 @@ object AndroidBridge {
         mainHandler.post { playerConnection?.removeCurrentQueueItem() }
     }
 
+    // Queue-Ansicht: Snapshot (NUR Main-Thread lesen) + Mutationen
+    @JvmStatic
+    fun getQueueJson(): String {
+        val conn = playerConnection ?: return "[]"
+        return kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                conn.queueItemsJson()
+            }
+        }
+    }
+
+    @JvmStatic
+    fun moveQueueItem(from: Int, to: Int) {
+        mainHandler.post { playerConnection?.moveQueueItem(from, to) }
+    }
+
+    @JvmStatic
+    fun removeQueueItem(index: Int) {
+        mainHandler.post { playerConnection?.removeQueueItemAt(index) }
+    }
+
+    @JvmStatic
+    fun jumpToQueue(index: Int) {
+        mainHandler.post { playerConnection?.jumpToQueueItem(index) }
+    }
+
     @JvmStatic
     fun playPrevious() {
         mainHandler.post { playerConnection?.previous() }

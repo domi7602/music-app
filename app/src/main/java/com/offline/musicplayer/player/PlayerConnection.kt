@@ -13,6 +13,8 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.offline.musicplayer.model.RepeatModeOption
 import com.offline.musicplayer.model.Song
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -242,6 +244,49 @@ class PlayerConnection(context: Context) {
         val idx = player.currentMediaItemIndex
         if (idx >= 0 && idx < player.mediaItemCount) {
             player.removeMediaItems(idx, idx + 1)
+        }
+    }
+
+    /** Queue als JSON für die Rust-UI (Aufruf NUR auf dem Main-Thread). */
+    fun queueItemsJson(): String {
+        val player = controller ?: return "[]"
+        val current = player.currentMediaItemIndex
+        val arr = JSONArray()
+        for (i in 0 until player.mediaItemCount) {
+            val mi = player.getMediaItemAt(i) ?: continue
+            arr.put(
+                JSONObject()
+                    .put("index", i)
+                    .put("title", mi.mediaMetadata.title?.toString() ?: mi.mediaId)
+                    .put("artist", mi.mediaMetadata.artist?.toString() ?: "")
+                    .put("isCurrent", i == current)
+            )
+        }
+        return arr.toString()
+    }
+
+    fun moveQueueItem(from: Int, to: Int) {
+        val player = controller ?: return
+        if (from in 0 until player.mediaItemCount &&
+            to in 0 until player.mediaItemCount &&
+            from != to
+        ) {
+            player.moveMediaItem(from, to)
+        }
+    }
+
+    fun removeQueueItemAt(index: Int) {
+        val player = controller ?: return
+        if (index in 0 until player.mediaItemCount) {
+            player.removeMediaItems(index, index + 1)
+        }
+    }
+
+    fun jumpToQueueItem(index: Int) {
+        val player = controller ?: return
+        if (index in 0 until player.mediaItemCount) {
+            player.seekTo(index, 0L)
+            if (!player.isPlaying) player.play()
         }
     }
 

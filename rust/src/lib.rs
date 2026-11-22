@@ -8,7 +8,8 @@ use crate::library::{
     build_albums, build_artists, build_folders, filter_songs, prepare_songs, sort_songs,
 };
 use crate::models::{
-    format_duration_ms, Album, Artist, MusicFolder, Playlist, RepeatMode, Song, SortOption,
+    format_duration_ms, Album, Artist, MusicFolder, Playlist, QueueEntry, RepeatMode, Song,
+    SortOption,
 };
 use log::info;
 use slint::{
@@ -124,6 +125,9 @@ struct AppState {
     detail_model: Rc<VecModel<SongItem>>,
     album_model: Rc<VecModel<AlbumItem>>,
     viz_model: Rc<VecModel<VisualizerBand>>,
+    queue_model: Rc<VecModel<QueueItem>>,
+    queue_dirty: bool,
+    queue_tick: u32,
 
     art_cache: HashMap<i64, SharedPixelBuffer<Rgba8Pixel>>,
     art_order: VecDeque<i64>,
@@ -181,6 +185,9 @@ impl AppState {
             viz_model: Rc::new(VecModel::from(
                 (0..24).map(|_| VisualizerBand { level: 0.0 }).collect::<Vec<_>>(),
             )),
+            queue_model: Rc::new(VecModel::default()),
+            queue_dirty: false,
+            queue_tick: 0,
             art_cache: HashMap::new(),
             art_order: VecDeque::new(),
             art_missing: HashSet::new(),
@@ -372,6 +379,23 @@ impl AppState {
         ui.set_sort_index(self.sort as i32);
     }
 
+    /// Queue-Snapshot aus dem MediaController ziehen und ins Modell schieben.
+    fn refresh_queue(&mut self, _ui: &AppWindow) {
+        self.queue_dirty = false;
+        let Some(json) = android_bridge::get_queue_json() else { return };
+        let Ok(entries) = serde_json::from_str::<Vec<QueueEntry>>(&json) else { return };
+        let items: Vec<QueueItem> = entries
+            .into_iter()
+            .map(|q| QueueItem {
+                index: q.index,
+                title: SharedString::from(q.title),
+                artist: SharedString::from(q.artist),
+                is_current: q.is_current,
+            })
+            .collect();
+        self.queue_model.set_vec(items);
+    }
+
     /// Nur die Herz-Markierungen in bestehenden Zeilen aktualisieren (kein Rebuild).
     fn sync_favorite_flags(&self) {
         let favs = &self.favorite_ids;
@@ -561,6 +585,7 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
         ui.set_detail_songs(ModelRc::from(s.detail_model.clone()));
         ui.set_albums(ModelRc::from(s.album_model.clone()));
         ui.set_visualizer_bands(ModelRc::from(s.viz_model.clone()));
+        ui.set_queue_items(ModelRc::from(s.queue_model.clone()));
     }
 
     // Einstellungen aus der DB laden: Akzentfarbe + Sprache. Die Slint-Globals
@@ -621,6 +646,48 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
                 if let Some(song) = s.song_by_id(s.current_song_id) {
                     android_bridge::request_delete_track(&song.content_uri);
                 }
+            }
+        });
+    }
+
+    // Queue-Ansicht: Snapshot ziehen bei Öffnung; Mutationen setzen das
+    // Dirty-Flag und der Sync-Tick zieht ~250 ms später frisch (die
+    // Kotlin-Mutationen laufen async über den Main-Handler).
+    {
+        let ui_weak = ui.as_weak();
+        let st = Rc::clone(&state);
+        ui.on_open_queue(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                if let Ok(mut s) = st.try_borrow_mut() {
+                    s.refresh_queue(&ui);
+                }
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        ui.on_move_queue_item(move |from, to| {
+            android_bridge::move_queue_item(from, to);
+            if let Ok(mut s) = st.try_borrow_mut() {
+                s.queue_dirty = true;
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        ui.on_remove_queue_item(move |index| {
+            android_bridge::remove_queue_item(index);
+            if let Ok(mut s) = st.try_borrow_mut() {
+                s.queue_dirty = true;
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        ui.on_jump_to_queue_item(move |index| {
+            android_bridge::jump_to_queue_item(index);
+            if let Ok(mut s) = st.try_borrow_mut() {
+                s.queue_dirty = true;
             }
         });
     }
@@ -1089,6 +1156,14 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
                     android_bridge::clear_delete_result();
                     android_bridge::remove_current_queue_item();
                     s.start_scan(&ui);
+                }
+
+                // 0.5 Queue-View offen: nach Mutation (dirty) oder ~1 s frisch ziehen
+                if ui.get_show_queue() {
+                    s.queue_tick = s.queue_tick.wrapping_add(1);
+                    if s.queue_dirty || s.queue_tick % 4 == 0 {
+                        s.refresh_queue(&ui);
+                    }
                 }
 
                 // 1. Permission nur abfragen, solange sie fehlt

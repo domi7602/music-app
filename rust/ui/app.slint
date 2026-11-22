@@ -82,6 +82,7 @@ export global I18n {
         : "Starte zuerst einen Song, um den Equalizer zu initialisieren.";
     out property <string> eq-preset: "Preset";
     out property <string> eq-custom: language == 1 ? "Custom" : "Eigene";
+    out property <string> queue-label: "Queue";
     // Settings
     out property <string> settings: language == 1 ? "Settings" : "Einstellungen";
     out property <string> accent-color: language == 1 ? "Accent color" : "Akzentfarbe";
@@ -142,6 +143,13 @@ export struct EqBandItem {
 
 export struct VisualizerBand {
     level: float,
+}
+
+export struct QueueItem {
+    index: int,
+    title: string,
+    artist: string,
+    is-current: bool,
 }
 
 component HeartIcon inherits Path {
@@ -469,6 +477,8 @@ export component AppWindow inherits Window {
     in-out property <bool> show-settings: false;
     in-out property <int> accent-index: 0;
     in-out property <bool> show-delete-confirm: false;
+    in-out property <bool> show-queue: false;
+    in-out property <[QueueItem]> queue-items: [];
     in-out property <bool> favorites-only: false;
     in-out property <int> favorite-count: 0;
 
@@ -576,6 +586,10 @@ export component AppWindow inherits Window {
     callback set-accent(int /* palette_index */);
     callback set-language(int /* 0 = DE, 1 = EN */);
     callback delete-current-track();
+    callback open-queue();
+    callback move-queue-item(int, int);
+    callback remove-queue-item(int);
+    callback jump-to-queue-item(int);
 
     // Main Layout
     VerticalLayout {
@@ -1303,6 +1317,13 @@ export component AppWindow inherits Window {
                 ActionChip {
                     label: I18n.close;
                     clicked => { root.show-now-playing = false; }
+                }
+                ActionChip {
+                    label: I18n.queue-label;
+                    clicked => {
+                        root.open-queue();
+                        root.show-queue = true;
+                    }
                 }
                 Text {
                     text: current-format;
@@ -2052,6 +2073,148 @@ export component AppWindow inherits Window {
                         clicked => {
                             root.show-delete-confirm = false;
                             root.delete-current-track();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // QUEUE MODAL — kommende Tracks: Zeile tippen = springen,
+    // Pfeile = sortieren, X = aus der Queue entfernen
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.scrim;
+        opacity: modal-alpha;
+        visible: modal-alpha > 0;
+
+        property <float> modal-alpha: 0;
+        property <length> card-lift: 24px;
+
+        states [
+            queue-open when root.show-queue: {
+                modal-alpha: 1;
+                card-lift: 0px;
+                in {
+                    animate modal-alpha { duration: 160ms; easing: ease-out; }
+                    animate card-lift { duration: 200ms; easing: ease-out; }
+                }
+            }
+            queue-closed when !root.show-queue: {
+                modal-alpha: 0;
+                card-lift: 24px;
+                in {
+                    animate modal-alpha { duration: 140ms; easing: ease-in; }
+                    animate card-lift { duration: 140ms; easing: ease-in; }
+                }
+            }
+        ]
+
+        TouchArea { clicked => { root.show-queue = false; } }
+
+        Rectangle {
+            width: min(340px, parent.width - 32px);
+            height: min(480px, parent.height - 160px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2 + card-lift;
+            border-radius: 16px;
+            background: Theme.surface-2;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+
+                Text {
+                    text: I18n.queue-label;
+                    color: Theme.text-1;
+                    font-size: 17px;
+                    font-weight: 700;
+                }
+
+                ListView {
+                    vertical-stretch: 1;
+                    for item in root.queue-items: Rectangle {
+                        height: 46px;
+                        border-radius: 8px;
+                        background: item.is-current ? Theme.current : Theme.surface;
+                        border-width: item.is-current ? 1px : 0px;
+                        border-color: Theme.accent;
+
+                        // Zeilen-Tap = zu diesem Track springen (liegt
+                        // HINTER den Buttons, damit Pfeile/X Vorrang haben)
+                        TouchArea {
+                            clicked => { root.jump-to-queue-item(item.index); }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 4px;
+                            spacing: 2px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 1px;
+                                Text {
+                                    text: item.title;
+                                    color: item.is-current ? Theme.accent-3 : Theme.text-1;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: item.artist;
+                                    color: Theme.text-4;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                }
+                            }
+
+                            Rectangle {
+                                width: 30px;
+                                Text {
+                                    text: "\u{2191}";
+                                    color: Theme.text-3;
+                                    font-size: 16px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                TouchArea {
+                                    clicked => { root.move-queue-item(item.index, item.index - 1); }
+                                }
+                            }
+                            Rectangle {
+                                width: 30px;
+                                Text {
+                                    text: "\u{2193}";
+                                    color: Theme.text-3;
+                                    font-size: 16px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                TouchArea {
+                                    clicked => { root.move-queue-item(item.index, item.index + 1); }
+                                }
+                            }
+                            Rectangle {
+                                width: 30px;
+                                Text {
+                                    text: "\u{00d7}";
+                                    color: Theme.danger;
+                                    font-size: 16px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                TouchArea {
+                                    clicked => { root.remove-queue-item(item.index); }
+                                }
+                            }
                         }
                     }
                 }

@@ -357,6 +357,47 @@ pub fn remove_current_queue_item() {
     });
 }
 
+/// Queue-Snapshot als JSON (liest NUR auf dem Main-Thread).
+pub fn get_queue_json() -> Option<String> {
+    with_env(|env, ctx| {
+        let cls = find_bridge_class(env, ctx)?;
+        let res = env
+            .call_static_method(cls, "getQueueJson", "()Ljava/lang/String;", &[])?
+            .l()?;
+        let json = jstring_to_rust(env, res)?;
+        Ok(json)
+    })
+}
+
+pub fn move_queue_item(from: i32, to: i32) {
+    let _ = with_env(|env, ctx| {
+        let cls = find_bridge_class(env, ctx)?;
+        env.call_static_method(
+            cls,
+            "moveQueueItem",
+            "(II)V",
+            &[JValue::Int(from), JValue::Int(to)],
+        )?;
+        Ok(())
+    });
+}
+
+pub fn remove_queue_item(index: i32) {
+    let _ = with_env(|env, ctx| {
+        let cls = find_bridge_class(env, ctx)?;
+        env.call_static_method(cls, "removeQueueItem", "(I)V", &[JValue::Int(index)])?;
+        Ok(())
+    });
+}
+
+pub fn jump_to_queue_item(index: i32) {
+    let _ = with_env(|env, ctx| {
+        let cls = find_bridge_class(env, ctx)?;
+        env.call_static_method(cls, "jumpToQueue", "(I)V", &[JValue::Int(index)])?;
+        Ok(())
+    });
+}
+
 pub fn set_eq_preset(index: i32) {
     let _ = with_env(|env, ctx| {
         let cls = find_bridge_class(env, ctx)?;

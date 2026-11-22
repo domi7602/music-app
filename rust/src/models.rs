@@ -157,6 +157,17 @@ pub struct PlaybackSnapshot {
     pub sleep_timer_remaining_ms: i64,
 }
 
+/// Ein Queue-Eintrag aus dem MediaController (JSON aus PlayerConnection).
+/// Heißt QueueEntry, um nicht mit dem Slint-generierten QueueItem zu kollidieren.
+#[derive(Debug, Clone, Deserialize)]
+pub struct QueueEntry {
+    pub index: i32,
+    pub title: String,
+    pub artist: String,
+    #[serde(rename = "isCurrent")]
+    pub is_current: bool,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct EqBand {
     pub index: i32,
