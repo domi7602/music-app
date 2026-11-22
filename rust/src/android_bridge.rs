@@ -532,3 +532,32 @@ pub fn clear_delete_result() {
         Ok(())
     });
 }
+
+/// Back-Taste: MainActivity.dispatchKeyEvent konsumiert KEYCODE_BACK nur und
+/// zählt in Kotlin — der 60-ms-Poll zieht hier den Zähler und schaltet die
+/// Modal-Kette (UI-Hoheit bleibt in Slint/Rust, nicht im Java-Layer).
+pub fn get_back_request_seq() -> i32 {
+    with_env(|env, ctx| {
+        let cls = find_bridge_class(env, ctx)?;
+        let res = env
+            .call_static_method(cls, "getBackRequestSeq", "()I", &[])?
+            .i()?;
+        Ok(res)
+    })
+    .unwrap_or(0)
+}
+
+/// App beenden (Back auf der untersten Slint-Ebene). Context-Signatur ist
+/// typsicher mit Application; finish läuft über die registrierte Activity.
+pub fn finish_activity() {
+    let _ = with_env(|env, ctx| {
+        let cls = find_bridge_class(env, ctx)?;
+        env.call_static_method(
+            cls,
+            "finishActivity",
+            "(Landroid/content/Context;)V",
+            &[JValue::Object(ctx)],
+        )?;
+        Ok(())
+    });
+}

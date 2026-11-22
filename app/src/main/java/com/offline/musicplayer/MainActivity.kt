@@ -3,6 +3,7 @@ package com.offline.musicplayer
 import android.app.NativeActivity
 import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
 
 class MainActivity : NativeActivity() {
 
@@ -35,8 +36,26 @@ class MainActivity : NativeActivity() {
     }
 
     override fun onDestroy() {
-        AndroidBridge.detachActivity()
+        // Identitaetsgesteuertes Detach: nur wenn diese Instance noch
+        // registriert ist, wird sie ausgetragen (Recreation-Race-Schutz).
+        AndroidBridge.detachActivity(this)
         super.onDestroy()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Back NIEMALS direkt die Activity beenden lassen: Erst die UI-Kette
+        // (Dialog → Overlay → Detail) schließen, erst die unterste Ebene
+        // beendet die App. Kotlin zählt nur und konsumiert den Key; Rust
+        // entscheidet im 60-ms-Poll über die Slint-Zustände.
+        // Wichtig: Back-Komplett konsumieren (Down UND Up) — der Default-Exit
+        // von Android läuft über die UP-Phase.
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                AndroidBridge.noteBackPressed()
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private fun handleIncomingIntent(intent: Intent?) {

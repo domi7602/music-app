@@ -24,6 +24,7 @@
 
         <activity
             android:name=".MainActivity"
+            android:configChanges="uiMode|locale|layoutDirection|smallestScreenSize|density|fontScale"
             android:exported="true"
             android:launchMode="singleTop"
             android:screenOrientation="portrait"

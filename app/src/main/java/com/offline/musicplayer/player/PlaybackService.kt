@@ -4,10 +4,12 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.audio.AudioProcessor
@@ -41,6 +43,26 @@ class PlaybackService : MediaSessionService(), SleepTimerHost {
             if (playbackState == Player.STATE_ENDED &&
                 SleepTimerController.consumeEndOfTrackIfActive()
             ) {
+                player.pause()
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            // Fehlende Datei / Codec-Fehler: ExoPlayer faellt sonst stumm in
+            // STATE_IDLE, kein Auto-Skip, die Wiedergabe wirkt tot. Naechsten
+            // Track ansteuern und ggf. weiterspielen. Der Sleep-Timer-Consume
+            // laeuft automatisch ueber onMediaItemTransition (REASON_AUTO) und
+            // wird hier bewusst NICHT doppelt ausgefuehrt.
+            Log.w("PlaybackService", "Wiedergabefehler — Auto-Skip zum nächsten Track", error)
+            if (player.hasNextMediaItem()) {
+                // Im Fehlerzustand ist isPlaying bereits false; playWhenReady
+                // haelt die Absicht des Nutzers — beide Flags zusammen ergeben
+                // "vorher aktiv gespielt".
+                val wasPlaying = player.isPlaying || player.playWhenReady
+                player.seekToNextMediaItem()
+                player.prepare()
+                if (wasPlaying) player.play()
+            } else {
                 player.pause()
             }
         }

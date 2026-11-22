@@ -221,6 +221,12 @@ class PlayerConnection(context: Context) {
             if (player.playbackState == Player.STATE_ENDED) {
                 player.seekTo(0L)
             }
+            // Aus STATE_IDLE ist play() allein ein No-Op (z. B. nach einem
+            // Player-Fehler). prepare() haelt den Player wieder an der Queue,
+            // danach spielt play() tatsaechlich.
+            if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) {
+                player.prepare()
+            }
             player.play()
         }
         PlaybackStateStore.persistFromPlayer(appContext, player)

@@ -71,8 +71,33 @@ object AndroidBridge {
         currentActivity = activity
     }
 
-    fun detachActivity() {
-        currentActivity = null
+    fun detachActivity(activity: Activity) {
+        // Nur die registrierte Instance darf detachen: Bei Recreation (alte
+        // Activity stirbt, neue hat sich bereits attachet) wuerde ein blindes
+        // Nullen die frische Referenz loeschen. Identitaetspruefung statt Blind-Null.
+        if (currentActivity === activity) {
+            currentActivity = null
+        }
+    }
+
+    // Back-Taste: MainActivity.dispatchKeyEvent konsumiert KEYCODE_BACK und
+    // zaehlt hier nur — die Modal-Kette (Dialog → Overlay → Detail → App
+    // beenden) lebt im Rust-Poll, damit die UI-Hoheit bei Slint bleibt.
+    @Volatile
+    private var backRequestSeq: Int = 0
+
+    @JvmStatic
+    fun noteBackPressed() {
+        backRequestSeq++
+    }
+
+    @JvmStatic
+    fun getBackRequestSeq(): Int = backRequestSeq
+
+    /** App beenden (Back auf der untersten Slint-Ebene). */
+    @JvmStatic
+    fun finishActivity(context: Context) {
+        mainHandler.post { currentActivity?.finish() }
     }
 
     @JvmStatic
@@ -218,27 +243,31 @@ object AndroidBridge {
     }
 
     private fun parseSongsJson(songsJson: String): ArrayList<Song> {
+        // Tolerantes Parsing: getString/getLong/getInt werfen bei fehlenden/
+        // null-Feldern eine unbehandelte JSONException ueber den JNI-Pfad
+        // (Crash beim Start-Restore). opt*-Varianten mit Defaults; das
+        // Verhalten bei intakten Records bleibt unveraendert.
         val arr = JSONArray(songsJson)
         val songs = ArrayList<Song>(arr.length())
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
             songs.add(
                 Song(
-                    id = o.getLong("id"),
-                    title = o.getString("title"),
-                    artist = o.getString("artist"),
-                    album = o.getString("album"),
-                    albumId = o.getLong("albumId"),
-                    durationMs = o.getLong("durationMs"),
-                    contentUri = Uri.parse(o.getString("contentUri")),
-                    albumArtUri = Uri.parse(o.getString("albumArtUri")),
-                    folderName = o.getString("folderName"),
-                    folderPath = o.getString("folderPath"),
-                    displayName = o.getString("displayName"),
-                    mimeType = o.getString("mimeType"),
-                    sizeBytes = o.getLong("sizeBytes"),
-                    dateAddedSec = o.getLong("dateAddedSec"),
-                    trackNumber = o.getInt("trackNumber")
+                    id = o.optLong("id", 0L),
+                    title = o.optString("title", ""),
+                    artist = o.optString("artist", ""),
+                    album = o.optString("album", ""),
+                    albumId = o.optLong("albumId", 0L),
+                    durationMs = o.optLong("durationMs", 0L),
+                    contentUri = Uri.parse(o.optString("contentUri", "")),
+                    albumArtUri = Uri.parse(o.optString("albumArtUri", "")),
+                    folderName = o.optString("folderName", ""),
+                    folderPath = o.optString("folderPath", ""),
+                    displayName = o.optString("displayName", ""),
+                    mimeType = o.optString("mimeType", ""),
+                    sizeBytes = o.optLong("sizeBytes", 0L),
+                    dateAddedSec = o.optLong("dateAddedSec", 0L),
+                    trackNumber = o.optInt("trackNumber", 0)
                 )
             )
         }
@@ -247,7 +276,9 @@ object AndroidBridge {
 
     @JvmStatic
     fun playQueueJson(context: Context, songsJson: String, startIndex: Int, startPosMs: Long) {
-        val songs = parseSongsJson(songsJson)
+        // Nur der JSON-Parse ist abgesichert (Rueckfall: leere Liste, dann ist
+        // playSongs ein No-Op); der mainHandler.post-Body bleibt unangetastet.
+        val songs = runCatching { parseSongsJson(songsJson) }.getOrDefault(ArrayList())
         mainHandler.post {
             val conn = playerConnection ?: PlayerConnection(context.applicationContext).also {
                 it.connect()
@@ -263,7 +294,10 @@ object AndroidBridge {
     /** Persistierte Queue nach App-Neustart wiederherstellen (einmalig, ohne Auto-Play). */
     @JvmStatic
     fun restoreQueue(songsJson: String) {
-        val songs = parseSongsJson(songsJson)
+        // Nur der JSON-Parse ist abgesichert (Rueckfall: leere Liste, dann
+        // restoreQueueIfEmpty ein No-Op); der mainHandler.post-Body bleibt
+        // unangetastet. Kaputtes JSON crasht so den JNI-Start-Pfad nicht.
+        val songs = runCatching { parseSongsJson(songsJson) }.getOrDefault(ArrayList())
         val ctx = appContext ?: return
         mainHandler.post {
             val conn = playerConnection ?: PlayerConnection(ctx).also {
