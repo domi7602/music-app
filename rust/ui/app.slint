@@ -984,7 +984,33 @@ export component AppWindow inherits Window {
                 y: 0px;
                 width: parent.width - 96px;
                 height: parent.height;
-                clicked => { root.show-now-playing = true; }
+
+                // Swipe-Geste: horizontal wischen = next/prev Track.
+                // Feuert einmal pro 80px, Re-Anchoring erlaubt Chained-Swipes
+                // in einem Drag; ab 24px Bewegung gilt es als Wisch (kein Klick).
+                property <length> anchor-x: -1px;
+                property <bool> swiping: false;
+                moved => {
+                    if (anchor-x < 0px) {
+                        anchor-x = self.mouse-x;
+                    } else if (self.mouse-x < anchor-x - 24px || self.mouse-x > anchor-x + 24px) {
+                        swiping = true;
+                        if (self.mouse-x < anchor-x - 80px) {
+                            anchor-x = self.mouse-x;
+                            root.play-next();
+                        } else if (self.mouse-x > anchor-x + 80px) {
+                            anchor-x = self.mouse-x;
+                            root.play-previous();
+                        }
+                    }
+                }
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                        anchor-x = -1px;
+                        swiping = false;
+                    }
+                }
+                clicked => { if (!swiping) { root.show-now-playing = true; } }
             }
         }
 
@@ -1034,11 +1060,29 @@ export component AppWindow inherits Window {
         }
     }
 
-    // NOW PLAYING OVERLAY
-    if show-now-playing: Rectangle {
+    // NOW PLAYING OVERLAY — immer präsent, gleitet per states hoch/runter.
+    // Slint 1.19 hat keine Mount-Animationen auf if-Elemente; deshalb
+    // Always-Root + animierte panel-y, visible-Gating für Render/Input.
+    Rectangle {
         width: parent.width;
         height: parent.height;
         background: Theme.bg;
+
+        // Slide-Zustand: geschlossen parkt das Panel unterhalb des Fensters
+        property <length> panel-y: root.height;
+        y: panel-y;
+        visible: panel-y < root.height;
+
+        states [
+            np-open when root.show-now-playing: {
+                panel-y: 0px;
+                in { animate panel-y { duration: 300ms; easing: ease-out; } }
+            }
+            np-closed when !root.show-now-playing: {
+                panel-y: root.height;
+                in { animate panel-y { duration: 260ms; easing: ease-in; } }
+            }
+        ]
 
         TouchArea {} // block clicks behind
 
@@ -1241,18 +1285,43 @@ export component AppWindow inherits Window {
         }
     }
 
-    // SLEEP TIMER MODAL
-    if show-sleep-timer: Rectangle {
+    // SLEEP TIMER MODAL — immer präsent, Fade + Karten-Anhebung via states
+    Rectangle {
         width: parent.width;
         height: parent.height;
         background: Theme.scrim;
+        opacity: modal-alpha;
+        visible: modal-alpha > 0;
+
+        property <float> modal-alpha: 0;
+        property <length> card-lift: 24px;
+
+        states [
+            sleep-open when root.show-sleep-timer: {
+                modal-alpha: 1;
+                card-lift: 0px;
+                in {
+                    animate modal-alpha { duration: 160ms; easing: ease-out; }
+                    animate card-lift { duration: 200ms; easing: ease-out; }
+                }
+            }
+            sleep-closed when !root.show-sleep-timer: {
+                modal-alpha: 0;
+                card-lift: 24px;
+                in {
+                    animate modal-alpha { duration: 140ms; easing: ease-in; }
+                    animate card-lift { duration: 140ms; easing: ease-in; }
+                }
+            }
+        ]
+
         TouchArea { clicked => { root.show-sleep-timer = false; } }
 
         Rectangle {
             width: min(340px, parent.width - 32px);
             height: 290px;
             x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
+            y: (parent.height - self.height) / 2 + card-lift;
             border-radius: 16px;
             background: Theme.surface-2;
             border-width: 1px;
@@ -1297,18 +1366,43 @@ export component AppWindow inherits Window {
         }
     }
 
-    // EQUALIZER MODAL
-    if show-equalizer: Rectangle {
+    // EQUALIZER MODAL — immer präsent, Fade + Karten-Anhebung via states
+    Rectangle {
         width: parent.width;
         height: parent.height;
         background: Theme.scrim;
+        opacity: modal-alpha;
+        visible: modal-alpha > 0;
+
+        property <float> modal-alpha: 0;
+        property <length> card-lift: 24px;
+
+        states [
+            eq-open when root.show-equalizer: {
+                modal-alpha: 1;
+                card-lift: 0px;
+                in {
+                    animate modal-alpha { duration: 160ms; easing: ease-out; }
+                    animate card-lift { duration: 200ms; easing: ease-out; }
+                }
+            }
+            eq-closed when !root.show-equalizer: {
+                modal-alpha: 0;
+                card-lift: 24px;
+                in {
+                    animate modal-alpha { duration: 140ms; easing: ease-in; }
+                    animate card-lift { duration: 140ms; easing: ease-in; }
+                }
+            }
+        ]
+
         TouchArea { clicked => { root.show-equalizer = false; } }
 
         Rectangle {
             width: min(360px, parent.width - 24px);
             height: min(500px, parent.height - 80px);
             x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
+            y: (parent.height - self.height) / 2 + card-lift;
             border-radius: 16px;
             background: Theme.surface-2;
             border-width: 1px;
@@ -1388,18 +1482,43 @@ export component AppWindow inherits Window {
         }
     }
 
-    // PLAYLIST PICKER MODAL
-    if show-playlist-picker: Rectangle {
+    // PLAYLIST PICKER MODAL — immer präsent, Fade + Karten-Anhebung via states
+    Rectangle {
         width: parent.width;
         height: parent.height;
         background: Theme.scrim;
+        opacity: modal-alpha;
+        visible: modal-alpha > 0;
+
+        property <float> modal-alpha: 0;
+        property <length> card-lift: 24px;
+
+        states [
+            picker-open when root.show-playlist-picker: {
+                modal-alpha: 1;
+                card-lift: 0px;
+                in {
+                    animate modal-alpha { duration: 160ms; easing: ease-out; }
+                    animate card-lift { duration: 200ms; easing: ease-out; }
+                }
+            }
+            picker-closed when !root.show-playlist-picker: {
+                modal-alpha: 0;
+                card-lift: 24px;
+                in {
+                    animate modal-alpha { duration: 140ms; easing: ease-in; }
+                    animate card-lift { duration: 140ms; easing: ease-in; }
+                }
+            }
+        ]
+
         TouchArea { clicked => { root.show-playlist-picker = false; } }
 
         Rectangle {
             width: min(340px, parent.width - 32px);
             height: 360px;
             x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
+            y: (parent.height - self.height) / 2 + card-lift;
             border-radius: 16px;
             background: Theme.surface-2;
             border-width: 1px;
