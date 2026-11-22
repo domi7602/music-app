@@ -1,0 +1,376 @@
+package com.offline.musicplayer
+
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import com.offline.musicplayer.data.MusicRepository
+import com.offline.musicplayer.model.RepeatModeOption
+import com.offline.musicplayer.model.Song
+import com.offline.musicplayer.player.AudioEffectsController
+import com.offline.musicplayer.player.PlayerConnection
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+object AndroidBridge {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
+    private var playerConnection: PlayerConnection? = null
+
+    @Volatile
+    var pendingExternalAudioUri: String? = null
+
+    @JvmStatic
+    fun getFilesDir(context: Context): String {
+        appContext = context.applicationContext
+        return context.filesDir.absolutePath
+    }
+
+    @JvmStatic
+    fun hasAudioPermission(context: Context): Boolean {
+        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        return ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+    }
+
+    @JvmStatic
+    fun requestAudioPermission(activity: Activity) {
+        mainHandler.post {
+            val perms = buildList {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    add(Manifest.permission.READ_MEDIA_AUDIO)
+                    add(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    add(Manifest.permission.READ_EXTERNAL_STORAGE)
+                }
+            }.toTypedArray()
+            ActivityCompat.requestPermissions(activity, perms, 1001)
+        }
+    }
+
+    @JvmStatic
+    fun openAppSettings(activity: Activity) {
+        mainHandler.post {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", activity.packageName, null)
+            )
+            activity.startActivity(intent)
+        }
+    }
+
+    @JvmStatic
+    fun scanMediaStoreSongs(context: Context): String {
+        appContext = context.applicationContext
+        val repo = MusicRepository(context.applicationContext)
+        val songs = runBlocking { repo.loadLocalSongs() }
+        val arr = JSONArray()
+        for (s in songs) {
+            val obj = JSONObject()
+            obj.put("id", s.id)
+            obj.put("title", s.title)
+            obj.put("artist", s.artist)
+            obj.put("album", s.album)
+            obj.put("albumId", s.albumId)
+            obj.put("durationMs", s.durationMs)
+            obj.put("contentUri", s.contentUri.toString())
+            obj.put("albumArtUri", s.albumArtUri.toString())
+            obj.put("folderName", s.folderName)
+            obj.put("folderPath", s.folderPath)
+            obj.put("displayName", s.displayName)
+            obj.put("mimeType", s.mimeType)
+            obj.put("sizeBytes", s.sizeBytes)
+            obj.put("dateAddedSec", s.dateAddedSec)
+            obj.put("trackNumber", s.trackNumber)
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
+    private fun decodeScaled(bytes: ByteArray, maxSize: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+        while (maxDim / (sample * 2) >= maxSize) sample *= 2
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
+    /**
+     * Lädt das Cover **pro Song**: 1. eingebettetes Bild, 2. System-Thumbnail (Android 10+),
+     * 3. Album-Art-URI (alt). Gibt [w:int LE][h:int LE][RGBA...] zurück.
+     */
+    @JvmStatic
+    fun loadAlbumArtRgba(context: Context, songUri: String, artUri: String, maxSize: Int): ByteArray? {
+        var bitmap: Bitmap? = null
+
+        if (songUri.isNotBlank()) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, Uri.parse(songUri))
+                retriever.embeddedPicture?.let { bitmap = decodeScaled(it, maxSize) }
+            } catch (_: Throwable) {
+            } finally {
+                try { retriever.release() } catch (_: Throwable) {}
+            }
+
+            if (bitmap == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    bitmap = context.contentResolver.loadThumbnail(
+                        Uri.parse(songUri), android.util.Size(maxSize, maxSize), null
+                    )
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        if (bitmap == null && artUri.isNotBlank()) {
+            try {
+                context.contentResolver.openInputStream(Uri.parse(artUri))?.use { stream ->
+                    bitmap = decodeScaled(stream.readBytes(), maxSize)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        val bmp = bitmap ?: return null
+        val scaled = if (bmp.width > maxSize || bmp.height > maxSize) {
+            val ratio = maxSize.toFloat() / maxOf(bmp.width, bmp.height).toFloat()
+            Bitmap.createScaledBitmap(
+                bmp,
+                (bmp.width * ratio).toInt().coerceAtLeast(1),
+                (bmp.height * ratio).toInt().coerceAtLeast(1),
+                true
+            ).also { if (it !== bmp) bmp.recycle() }
+        } else bmp
+
+        val rgba = if (scaled.config != Bitmap.Config.ARGB_8888) {
+            scaled.copy(Bitmap.Config.ARGB_8888, false).also { scaled.recycle() }
+        } else scaled
+
+        val w = rgba.width
+        val h = rgba.height
+        val out = ByteBuffer.allocate(8 + w * h * 4)
+        out.order(ByteOrder.LITTLE_ENDIAN)
+        out.putInt(w)
+        out.putInt(h)
+        val px = ByteBuffer.allocate(w * h * 4)
+        rgba.copyPixelsToBuffer(px)
+        rgba.recycle()
+        out.put(px.array())
+        return out.array()
+    }
+
+    @JvmStatic
+    fun initPlayerConnection(context: Context) {
+        val app = context.applicationContext
+        appContext = app
+        mainHandler.post {
+            if (playerConnection == null) {
+                playerConnection = PlayerConnection(app).apply { connect() }
+            }
+        }
+    }
+
+    @JvmStatic
+    fun playQueueJson(context: Context, songsJson: String, startIndex: Int, startPosMs: Long) {
+        val arr = JSONArray(songsJson)
+        val songs = ArrayList<Song>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            songs.add(
+                Song(
+                    id = o.getLong("id"),
+                    title = o.getString("title"),
+                    artist = o.getString("artist"),
+                    album = o.getString("album"),
+                    albumId = o.getLong("albumId"),
+                    durationMs = o.getLong("durationMs"),
+                    contentUri = Uri.parse(o.getString("contentUri")),
+                    albumArtUri = Uri.parse(o.getString("albumArtUri")),
+                    folderName = o.getString("folderName"),
+                    folderPath = o.getString("folderPath"),
+                    displayName = o.getString("displayName"),
+                    mimeType = o.getString("mimeType"),
+                    sizeBytes = o.getLong("sizeBytes"),
+                    dateAddedSec = o.getLong("dateAddedSec"),
+                    trackNumber = o.getInt("trackNumber")
+                )
+            )
+        }
+        mainHandler.post {
+            val conn = playerConnection ?: PlayerConnection(context.applicationContext).also {
+                it.connect()
+                playerConnection = it
+            }
+            conn.playSongs(songs, startIndex.coerceIn(0, (songs.size - 1).coerceAtLeast(0)), false)
+            if (startPosMs > 0) {
+                conn.seekTo(startPosMs)
+            }
+        }
+    }
+
+    @JvmStatic
+    fun togglePlayPause() {
+        mainHandler.post { playerConnection?.togglePlayPause() }
+    }
+
+    @JvmStatic
+    fun playNext() {
+        mainHandler.post { playerConnection?.next() }
+    }
+
+    @JvmStatic
+    fun playPrevious() {
+        mainHandler.post { playerConnection?.previous() }
+    }
+
+    @JvmStatic
+    fun pausePlayback() {
+        mainHandler.post {
+            val state = playerConnection?.state?.value
+            if (state?.isPlaying == true) {
+                playerConnection?.togglePlayPause()
+            }
+        }
+    }
+
+    @JvmStatic
+    fun seekTo(posMs: Long) {
+        mainHandler.post { playerConnection?.seekTo(posMs) }
+    }
+
+    @JvmStatic
+    fun setShuffle(enabled: Boolean) {
+        mainHandler.post {
+            val conn = playerConnection ?: return@post
+            if (conn.state.value.shuffleEnabled != enabled) {
+                conn.toggleShuffle()
+            }
+        }
+    }
+
+    @JvmStatic
+    fun setRepeatMode(mode: Int) {
+        mainHandler.post {
+            val conn = playerConnection ?: return@post
+            val target = RepeatModeOption.entries.getOrElse(mode) { RepeatModeOption.OFF }
+            var guard = 0
+            while (conn.state.value.repeatMode != target && guard < 3) {
+                conn.cycleRepeatMode()
+                guard++
+            }
+        }
+    }
+
+    @JvmStatic
+    fun setPlaybackSpeed(speed: Float) {
+        mainHandler.post { playerConnection?.setPlaybackSpeed(speed) }
+    }
+
+    @JvmStatic
+    fun setPlayerVolume(volume: Float) {
+        // Handled via Media3/PlaybackService if needed; SleepTimer fade is optional
+    }
+
+    @JvmStatic
+    fun getPlaybackSnapshotJson(): String {
+        val s = playerConnection?.state?.value ?: return ""
+        val obj = JSONObject()
+        obj.put("isPlaying", s.isPlaying)
+        obj.put("currentSongId", s.currentMediaId?.toLongOrNull() ?: -1L)
+        obj.put("positionMs", s.positionMs)
+        obj.put("durationMs", s.durationMs)
+        obj.put("shuffleEnabled", s.shuffleEnabled)
+        obj.put("repeatMode", s.repeatMode.ordinal)
+        obj.put("playbackSpeed", s.playbackSpeed.toDouble())
+        val qArr = JSONArray()
+        for (idStr in s.queueMediaIds) {
+            idStr.toLongOrNull()?.let { qArr.put(it) }
+        }
+        obj.put("queueIds", qArr)
+        return obj.toString()
+    }
+
+    @JvmStatic
+    fun getEqualizerStateJson(): String {
+        val eq = AudioEffectsController.state.value
+        val obj = JSONObject()
+        obj.put("available", eq.available)
+        obj.put("enabled", eq.enabled)
+        obj.put("minBandLevelMb", eq.minBandLevelMb.toInt())
+        obj.put("maxBandLevelMb", eq.maxBandLevelMb.toInt())
+        val bandsArr = JSONArray()
+        for (b in eq.bands) {
+            val bo = JSONObject()
+            bo.put("index", b.index.toInt())
+            bo.put("centerFreqHz", b.centerFreqHz)
+            bo.put("levelMb", b.levelMb.toInt())
+            bandsArr.put(bo)
+        }
+        obj.put("bands", bandsArr)
+        val presetsArr = JSONArray()
+        for (p in eq.presets) {
+            presetsArr.put(p)
+        }
+        obj.put("presets", presetsArr)
+        obj.put("selectedPresetIndex", eq.selectedPresetIndex)
+        obj.put("bassBoostAvailable", eq.bassBoostAvailable)
+        obj.put("bassBoostStrength", eq.bassBoostStrength)
+        return obj.toString()
+    }
+
+    @JvmStatic
+    fun setEqEnabled(enabled: Boolean) {
+        val ctx = appContext ?: return
+        mainHandler.post { AudioEffectsController.setEnabled(ctx, enabled) }
+    }
+
+    @JvmStatic
+    fun setEqBand(index: Int, levelMb: Int) {
+        val ctx = appContext ?: return
+        mainHandler.post { AudioEffectsController.setBandLevel(ctx, index.toShort(), levelMb.toShort()) }
+    }
+
+    @JvmStatic
+    fun setEqPreset(index: Int) {
+        val ctx = appContext ?: return
+        mainHandler.post { AudioEffectsController.selectPreset(ctx, index) }
+    }
+
+    @JvmStatic
+    fun setBassBoost(strength: Int) {
+        val ctx = appContext ?: return
+        mainHandler.post { AudioEffectsController.setBassBoost(ctx, strength) }
+    }
+
+    @JvmStatic
+    fun consumePendingExternalAudioUri(): String? {
+        val uri = pendingExternalAudioUri
+        pendingExternalAudioUri = null
+        return uri
+    }
+}

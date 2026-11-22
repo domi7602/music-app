@@ -1,0 +1,32 @@
+[package]
+name = "klang_offline_rust"
+version = "1.0.0"
+edition = "2021"
+
+[lib]
+name = "klang_offline_rust"
+crate-type = ["cdylib"]
+
+[dependencies]
+slint = { version = "1.10", default-features = false, features = [
+    "compat-1-2",
+    "backend-android-activity-06",
+    "renderer-femtovg",
+] }
+android-activity = { version = "0.6", features = ["native-activity"] }
+jni = "0.21"
+ndk-context = "0.1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+log = "0.4"
+android_logger = "0.14"
+
+[build-dependencies]
+slint-build = "1.10"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

@@ -1,0 +1,1362 @@
+import { LineEdit, ListView, ScrollView, Slider, Switch } from "std-widgets.slint";
+
+export struct SongItem {
+    id: int,
+    title: string,
+    artist: string,
+    album: string,
+    duration-text: string,
+    format-label: string,
+    is-favorite: bool,
+    cover: image,
+    has-cover: bool,
+}
+
+export struct AlbumItem {
+    id: int,
+    name: string,
+    artist: string,
+    song-count: int,
+    cover-song-id: int,
+    cover: image,
+    has-cover: bool,
+}
+
+export struct ArtistItem {
+    name: string,
+    album-count: int,
+    song-count: int,
+}
+
+export struct FolderItem {
+    path: string,
+    name: string,
+    song-count: int,
+}
+
+export struct PlaylistItem {
+    id: int,
+    name: string,
+    song-count: int,
+}
+
+export struct EqBandItem {
+    index: int,
+    freq-label: string,
+    level-mb: int,
+}
+
+component HeartIcon inherits Path {
+    in property <bool> filled: false;
+    in property <color> icon-color: #7E87A3;
+    width: 18px;
+    height: 18px;
+    viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+    commands: "M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z";
+    fill: filled ? icon-color : transparent;
+    stroke: icon-color;
+    stroke-width: 2px;
+}
+
+component PlayIcon inherits Path {
+    in property <color> icon-color: #FFFFFF;
+    width: 16px;
+    height: 16px;
+    viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+    commands: "M8 5v14l11-7z";
+    fill: icon-color;
+}
+
+component PauseIcon inherits Path {
+    in property <color> icon-color: #FFFFFF;
+    width: 16px;
+    height: 16px;
+    viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+    commands: "M6 19h4V5H6v14zm8-14v14h4V5h-4z";
+    fill: icon-color;
+}
+
+component NextIcon inherits Path {
+    in property <color> icon-color: #C5CBE0;
+    width: 16px;
+    height: 16px;
+    viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+    commands: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z";
+    fill: icon-color;
+}
+
+component PrevIcon inherits Path {
+    in property <color> icon-color: #C5CBE0;
+    width: 16px;
+    height: 16px;
+    viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+    commands: "M6 6h2v12H6zm3.5 6l8.5 6V6z";
+    fill: icon-color;
+}
+
+component NoteIcon inherits Path {
+    in property <color> icon-color: #7E87A3;
+    width: 22px;
+    height: 22px;
+    viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+    commands: "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z";
+    fill: icon-color;
+}
+
+component DiscIcon inherits Path {
+    in property <color> icon-color: #7E87A3;
+    width: 22px;
+    height: 22px;
+    viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+    commands: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 14.5c-2.49 0-4.5-2.01-4.5-4.5S9.51 7.5 12 7.5s4.5 2.01 4.5 4.5-2.01 4.5-4.5 4.5zm0-5.5c-.55 0-1 .45-1 1s.45 1 1 1 1-.45 1-1-.45-1-1-1z";
+    fill: icon-color;
+}
+
+component FolderIcon inherits Path {
+    in property <color> icon-color: #8B7BFF;
+    width: 18px;
+    height: 18px;
+    viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+    commands: "M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z";
+    fill: icon-color;
+}
+
+component TrashIcon inherits Path {
+    in property <color> icon-color: #939BB5;
+    width: 16px;
+    height: 16px;
+    viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+    commands: "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z";
+    fill: icon-color;
+}
+
+component RefreshIcon inherits Path {
+    in property <color> icon-color: #C5CBE0;
+    width: 16px;
+    height: 16px;
+    viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+    commands: "M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z";
+    fill: icon-color;
+}
+
+component TimerIcon inherits Path {
+    in property <color> icon-color: #C5CBE0;
+    width: 15px;
+    height: 15px;
+    viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+    commands: "M15 1H9v2h6V1zm-4 13h2V8h-2v6zm8.03-6.61l1.42-1.42c-.43-.51-.9-.99-1.41-1.41l-1.42 1.42A8.962 8.962 0 0012 4c-4.97 0-9 4.03-9 9s4.02 9 9 9a8.994 8.994 0 007.03-14.61zM12 20c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z";
+    fill: icon-color;
+}
+
+component ActionChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 34px;
+    min-width: 64px;
+    border-radius: 17px;
+    background: active ? #6C63FF : #222634;
+    border-width: 1px;
+    border-color: active ? #8B7BFF : #2E3446;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: active ? #FFFFFF : #C5CBE0;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component SongRow inherits Rectangle {
+    in property <SongItem> song;
+    in property <bool> is-current: false;
+    in property <bool> show-remove: false;
+    callback play-clicked();
+    callback favorite-clicked();
+    callback add-to-playlist-clicked();
+    callback remove-clicked();
+    callback cover-needed();
+
+    init => {
+        if !song.has-cover { root.cover-needed(); }
+    }
+
+    height: 68px;
+    border-radius: 12px;
+    background: is-current ? #23273D : #161922;
+    border-width: is-current ? 1px : 0px;
+    border-color: #6C63FF;
+
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 12px;
+
+        // Cover Art / Placeholder
+        Rectangle {
+            width: 48px;
+            height: 48px;
+            border-radius: 8px;
+            background: #252A3B;
+            clip: true;
+
+            if song.has-cover: Image {
+                source: song.cover;
+                width: 48px;
+                height: 48px;
+                image-fit: cover;
+            }
+            if !song.has-cover: NoteIcon {
+                icon-color: is-current ? #8B7BFF : #7E87A3;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+        }
+
+        // Title + Artist
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+
+            Text {
+                text: song.title;
+                color: is-current ? #A89DFF : #F0F2F8;
+                font-size: 15px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: song.artist;
+                    color: #939BB5;
+                    font-size: 12px;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: song.format-label + " • " + song.duration-text;
+                    color: #6D7590;
+                    font-size: 11px;
+                }
+            }
+        }
+
+        // Favorite button
+        Rectangle {
+            width: 34px;
+            height: 48px;
+            HeartIcon {
+                filled: song.is-favorite;
+                icon-color: song.is-favorite ? #FF5E7E : #7E87A3;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+            TouchArea {
+                clicked => { root.favorite-clicked(); }
+            }
+        }
+
+        // Add to playlist or Remove
+        Rectangle {
+            width: 32px;
+            height: 48px;
+            Text {
+                text: show-remove ? "x" : "+";
+                color: show-remove ? #FF7B7B : #939BB5;
+                font-size: 18px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                clicked => {
+                    if (show-remove) {
+                        root.remove-clicked();
+                    } else {
+                        root.add-to-playlist-clicked();
+                    }
+                }
+            }
+        }
+    }
+
+    TouchArea {
+        x: 0px;
+        y: 0px;
+        width: parent.width - 78px;
+        height: parent.height;
+        clicked => { root.play-clicked(); }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Music";
+    background: #0E1015;
+    default-font-size: 14px;
+
+    // Permission & status
+    in-out property <bool> has-permission: true;
+    in-out property <bool> is-scanning: false;
+    in-out property <int> total-song-count: 0;
+
+    // Navigation & Filtering
+    in-out property <int> active-tab: 0; // 0:Songs, 1:Alben, 2:Künstler, 3:Ordner, 4:Playlists, 5:Favoriten
+    in-out property <int> detail-mode: 0; // 0:none, 1:Album, 2:Artist, 3:Folder, 4:Playlist
+    in-out property <string> detail-title: "";
+    in-out property <string> search-query: "";
+    in-out property <int> sort-index: 0;
+    in-out property <string> sort-label: "Titel A–Z";
+    in-out property <bool> favorites-only: false;
+    in-out property <int> favorite-count: 0;
+
+    // Lists
+    in-out property <[SongItem]> songs: [];
+    in-out property <[SongItem]> detail-songs: [];
+    in-out property <[SongItem]> favorite-songs: [];
+    in-out property <[AlbumItem]> albums: [];
+    in-out property <[ArtistItem]> artists: [];
+    in-out property <[FolderItem]> folders: [];
+    in-out property <[PlaylistItem]> playlists: [];
+
+    // Current Playback
+    in-out property <bool> has-current-song: false;
+    in-out property <int> current-song-id: -1;
+    in-out property <string> current-title: "";
+    in-out property <string> current-artist: "";
+    in-out property <string> current-album: "";
+    in-out property <string> current-format: "";
+    in-out property <bool> current-is-favorite: false;
+    in-out property <image> current-cover;
+    in-out property <bool> current-has-cover: false;
+    in-out property <bool> is-playing: false;
+    in-out property <float> position-ms: 0;
+    in-out property <float> duration-ms: 1;
+    in-out property <string> position-text: "0:00";
+    in-out property <string> duration-text: "0:00";
+    in-out property <bool> shuffle-enabled: false;
+    in-out property <int> repeat-mode: 0; // 0:Off, 1:All, 2:One
+    in-out property <float> playback-speed: 1.0;
+
+    // Sleep Timer
+    in-out property <bool> sleep-timer-active: false;
+    in-out property <string> sleep-timer-label: "Aus";
+
+    // Equalizer
+    in-out property <bool> eq-available: false;
+    in-out property <bool> eq-enabled: false;
+    in-out property <int> eq-min-mb: -1500;
+    in-out property <int> eq-max-mb: 1500;
+    in-out property <[EqBandItem]> eq-bands: [];
+    in-out property <[string]> eq-presets: [];
+    in-out property <int> eq-selected-preset: -1;
+    in-out property <bool> bass-boost-available: false;
+    in-out property <int> bass-boost-strength: 0;
+
+    // Modals / Overlays
+    in-out property <bool> show-now-playing: false;
+    in-out property <bool> show-sleep-timer: false;
+    in-out property <bool> show-equalizer: false;
+    in-out property <bool> show-playlist-picker: false;
+    in-out property <string> new-playlist-name: "";
+
+    // Callbacks to Rust
+    callback request-permission();
+    callback open-app-settings();
+    callback refresh-library();
+    callback search-changed(string);
+    callback cycle-sort();
+    callback toggle-favorites-only();
+    callback request-cover(int /* song_id */);
+    callback tab-changed(int);
+    callback back-from-detail();
+
+    callback play-song-from-list(int /* song_id */, int /* list_kind: 0=songs,1=detail,2=favorites */);
+    callback play-all-detail();
+    callback open-album(int /* album_id */);
+    callback open-artist(string /* name */);
+    callback open-folder(string /* path */);
+    callback open-playlist(int /* playlist_id */);
+
+    callback toggle-play-pause();
+    callback play-next();
+    callback play-previous();
+    callback seek-to(float /* ms */);
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    callback cycle-speed();
+    callback toggle-favorite(int /* song_id */);
+
+    callback start-sleep-countdown(int /* minutes */);
+    callback start-sleep-end-of-track();
+    callback cancel-sleep-timer();
+
+    callback open-equalizer();
+    callback set-eq-enabled(bool);
+    callback set-eq-band(int /* index */, int /* level_mb */);
+    callback select-eq-preset(int /* index */);
+    callback set-bass-boost(int /* strength */);
+
+    callback open-playlist-picker(int /* song_id */);
+    callback create-playlist(string /* name */);
+    callback add-to-playlist(int /* playlist_id */);
+    callback remove-from-current-playlist(int /* song_id */);
+    callback delete-playlist(int /* playlist_id */);
+
+    // Main Layout
+    VerticalLayout {
+        padding-top: 36px; // status bar safe spacing
+        padding-bottom: 16px;
+        spacing: 0px;
+
+        // Top Header
+        Rectangle {
+            height: 56px;
+            background: #0E1015;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 10px;
+                alignment: space-between;
+
+                VerticalLayout {
+                    alignment: center;
+                    Text {
+                        text: "Music";
+                        color: #F4F6FC;
+                        font-size: 20px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: total-song-count + " Titel";
+                        color: #848DA8;
+                        font-size: 11px;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+
+                    ActionChip {
+                        label: sleep-timer-active ? sleep-timer-label : "Timer";
+                        active: sleep-timer-active;
+                        clicked => { root.show-sleep-timer = true; }
+                    }
+                    ActionChip {
+                        label: "EQ";
+                        active: eq-enabled;
+                        clicked => {
+                            root.open-equalizer();
+                            root.show-equalizer = true;
+                        }
+                    }
+                    Rectangle {
+                        height: 34px;
+                        width: 40px;
+                        border-radius: 17px;
+                        background: #222634;
+                        border-width: 1px;
+                        border-color: #2E3446;
+                        if is-scanning: Text {
+                            text: "...";
+                            color: #C5CBE0;
+                            font-size: 12px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        if !is-scanning: RefreshIcon {
+                            icon-color: #C5CBE0;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        TouchArea {
+                            clicked => { root.refresh-library(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Permission Required View
+        if !has-permission: Rectangle {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: center;
+                padding: 28px;
+                spacing: 14px;
+
+                Text {
+                    text: "Audio-Berechtigung benötigt";
+                    color: #F4F6FC;
+                    font-size: 18px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "Damit Music deine lokalen Musikdateien finden und abspielen kann, wird Zugriff auf deine Audiodateien benötigt.";
+                    color: #9DA5BD;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 12px;
+                    ActionChip {
+                        label: "Berechtigung erteilen";
+                        active: true;
+                        clicked => { root.request-permission(); }
+                    }
+                    ActionChip {
+                        label: "Einstellungen";
+                        active: false;
+                        clicked => { root.open-app-settings(); }
+                    }
+                }
+            }
+        }
+
+        // Library Content (when permission granted)
+        if has-permission: VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 8px;
+
+            // Search + Sort bar (only when not in detail view)
+            if detail-mode == 0: HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 8px;
+
+                LineEdit {
+                    text <=> root.search-query;
+                    placeholder-text: "Songs, Alben, Künstler suchen...";
+                    horizontal-stretch: 1;
+                    edited(txt) => { root.search-changed(txt); }
+                }
+                if active-tab == 0: ActionChip {
+                    label: favorites-only ? "Favoriten" : "Alle";
+                    active: favorites-only;
+                    clicked => { root.toggle-favorites-only(); }
+                }
+                if active-tab == 0: ActionChip {
+                    label: sort-label;
+                    active: false;
+                    clicked => { root.cycle-sort(); }
+                }
+            }
+
+            // Detail Header (when inside Album / Artist / Folder / Playlist)
+            if detail-mode > 0: Rectangle {
+                height: 48px;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 10px;
+                    ActionChip {
+                        label: "< Zurück";
+                        clicked => { root.back-from-detail(); }
+                    }
+                    Text {
+                        text: detail-title;
+                        color: #F4F6FC;
+                        font-size: 16px;
+                        font-weight: 700;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    ActionChip {
+                        label: "Alle abspielen";
+                        active: true;
+                        clicked => { root.play-all-detail(); }
+                    }
+                }
+            }
+
+            // Detail Songs List
+            if detail-mode > 0: ListView {
+                vertical-stretch: 1;
+                for song in detail-songs: VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-bottom: 6px;
+                    SongRow {
+                        song: song;
+                        is-current: song.id == root.current-song-id;
+                        show-remove: detail-mode == 4;
+                        play-clicked => { root.play-song-from-list(song.id, 1); }
+                        cover-needed => { root.request-cover(song.id); }
+                        favorite-clicked => { root.toggle-favorite(song.id); }
+                        add-to-playlist-clicked => { root.open-playlist-picker(song.id); }
+                        remove-clicked => { root.remove-from-current-playlist(song.id); }
+                    }
+                }
+            }
+
+            // Tab 0: All Songs
+            if detail-mode == 0 && active-tab == 0: ListView {
+                vertical-stretch: 1;
+                for song in songs: VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-bottom: 6px;
+                    SongRow {
+                        song: song;
+                        is-current: song.id == root.current-song-id;
+                        play-clicked => { root.play-song-from-list(song.id, 0); }
+                        cover-needed => { root.request-cover(song.id); }
+                        favorite-clicked => { root.toggle-favorite(song.id); }
+                        add-to-playlist-clicked => { root.open-playlist-picker(song.id); }
+                    }
+                }
+            }
+
+            // Tab 1: Albums
+            if detail-mode == 0 && active-tab == 1: ListView {
+                vertical-stretch: 1;
+                for album in albums: VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-bottom: 6px;
+                    Rectangle {
+                        height: 68px;
+                        border-radius: 12px;
+                        background: #161922;
+                        init => {
+                            if !album.has-cover { root.request-cover(album.cover-song-id); }
+                        }
+                        HorizontalLayout {
+                            padding: 10px;
+                            spacing: 12px;
+                            Rectangle {
+                                width: 48px;
+                                height: 48px;
+                                border-radius: 8px;
+                                background: #252A3B;
+                                clip: true;
+                                if album.has-cover: Image {
+                                    source: album.cover;
+                                    width: 48px;
+                                    height: 48px;
+                                    image-fit: cover;
+                                }
+                                if !album.has-cover: DiscIcon {
+                                    icon-color: #7E87A3;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: album.name;
+                                    color: #F0F2F8;
+                                    font-size: 15px;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: album.artist + " • " + album.song-count + " Titel";
+                                    color: #8E96B0;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                        TouchArea {
+                            clicked => { root.open-album(album.id); }
+                        }
+                    }
+                }
+            }
+
+            // Tab 2: Artists
+            if detail-mode == 0 && active-tab == 2: ListView {
+                vertical-stretch: 1;
+                for artist in artists: VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-bottom: 6px;
+                    Rectangle {
+                        height: 60px;
+                        border-radius: 12px;
+                        background: #161922;
+                        HorizontalLayout {
+                            padding: 12px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Text {
+                                    text: artist.name;
+                                    color: #F0F2F8;
+                                    font-size: 15px;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: artist.album-count + " Alben • " + artist.song-count + " Titel";
+                                    color: #8E96B0;
+                                    font-size: 12px;
+                                }
+                            }
+                        }
+                        TouchArea {
+                            clicked => { root.open-artist(artist.name); }
+                        }
+                    }
+                }
+            }
+
+            // Tab 3: Folders
+            if detail-mode == 0 && active-tab == 3: ListView {
+                vertical-stretch: 1;
+                for folder in folders: VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-bottom: 6px;
+                    Rectangle {
+                        height: 60px;
+                        border-radius: 12px;
+                        background: #161922;
+                        HorizontalLayout {
+                            padding: 12px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Text {
+                                    text: folder.name;
+                                    color: #F0F2F8;
+                                    font-size: 15px;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: folder.song-count + " Titel • " + folder.path;
+                                    color: #8E96B0;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                        TouchArea {
+                            clicked => { root.open-folder(folder.path); }
+                        }
+                    }
+                }
+            }
+
+            // Tab 4: Playlists
+            if detail-mode == 0 && active-tab == 4: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 8px;
+                    LineEdit {
+                        text <=> root.new-playlist-name;
+                        placeholder-text: "Neue Playlist...";
+                        horizontal-stretch: 1;
+                    }
+                    ActionChip {
+                        label: "+ Erstellen";
+                        active: true;
+                        clicked => {
+                            root.create-playlist(root.new-playlist-name);
+                            root.new-playlist-name = "";
+                        }
+                    }
+                }
+
+                ListView {
+                    vertical-stretch: 1;
+                    for pl in playlists: VerticalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        padding-bottom: 6px;
+                        Rectangle {
+                            height: 60px;
+                            border-radius: 12px;
+                            background: #161922;
+                            HorizontalLayout {
+                                padding: 12px;
+                                spacing: 10px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    Text {
+                                        text: pl.name;
+                                        color: #F0F2F8;
+                                        font-size: 15px;
+                                        font-weight: 600;
+                                    }
+                                    Text {
+                                        text: pl.song-count + " Titel";
+                                        color: #8E96B0;
+                                        font-size: 12px;
+                                    }
+                                }
+                                Rectangle {
+                                    width: 34px;
+                                    TrashIcon {
+                                        icon-color: #939BB5;
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                    }
+                                    TouchArea {
+                                        clicked => { root.delete-playlist(pl.id); }
+                                    }
+                                }
+                            }
+                            TouchArea {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width - 44px;
+                                height: parent.height;
+                                clicked => { root.open-playlist(pl.id); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Tab 5: Favorites
+            if detail-mode == 0 && active-tab == 5: ListView {
+                vertical-stretch: 1;
+                for song in favorite-songs: VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-bottom: 6px;
+                    SongRow {
+                        song: song;
+                        is-current: song.id == root.current-song-id;
+                        play-clicked => { root.play-song-from-list(song.id, 2); }
+                        cover-needed => { root.request-cover(song.id); }
+                        favorite-clicked => { root.toggle-favorite(song.id); }
+                        add-to-playlist-clicked => { root.open-playlist-picker(song.id); }
+                    }
+                }
+            }
+        }
+
+        // Mini-Player Bar
+        if has-current-song: Rectangle {
+            height: 64px;
+            background: #1A1E2B;
+            border-width: 1px;
+            border-color: #2A3045;
+
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 12px;
+
+                Rectangle {
+                    width: 44px;
+                    height: 44px;
+                    y: 10px;
+                    border-radius: 8px;
+                    background: #282E42;
+                    clip: true;
+                    if current-has-cover: Image {
+                        source: current-cover;
+                        width: 44px;
+                        height: 44px;
+                        image-fit: cover;
+                    }
+                    if !current-has-cover: NoteIcon {
+                        icon-color: #8B7BFF;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text {
+                        text: current-title;
+                        color: #F4F6FC;
+                        font-size: 14px;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: current-artist;
+                        color: #959DB8;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+
+                Rectangle {
+                    width: 40px;
+                    if is-playing: PauseIcon {
+                        icon-color: #FFFFFF;
+                        width: 20px; height: 20px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    if !is-playing: PlayIcon {
+                        icon-color: #FFFFFF;
+                        width: 20px; height: 20px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    TouchArea {
+                        clicked => { root.toggle-play-pause(); }
+                    }
+                }
+
+                Rectangle {
+                    width: 36px;
+                    NextIcon {
+                        icon-color: #C5CBE0;
+                        width: 20px; height: 20px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    TouchArea {
+                        clicked => { root.play-next(); }
+                    }
+                }
+            }
+
+            TouchArea {
+                x: 0px;
+                y: 0px;
+                width: parent.width - 96px;
+                height: parent.height;
+                clicked => { root.show-now-playing = true; }
+            }
+        }
+
+        // Bottom Navigation Bar
+        Rectangle {
+            height: 54px;
+            background: #12151D;
+            HorizontalLayout {
+                padding-left: 4px;
+                padding-right: 4px;
+                for item[idx] in [
+                    "Songs", "Alben", "Künstler", "Ordner", "Playlists", "Fav (" + favorite-count + ")"
+                ]: Rectangle {
+                    horizontal-stretch: 1;
+                    Text {
+                        text: item;
+                        color: root.active-tab == idx ? #8B7BFF : #7E87A3;
+                        font-size: 11px;
+                        font-weight: root.active-tab == idx ? 700 : 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        clicked => {
+                            root.active-tab = idx;
+                            root.detail-mode = 0;
+                            root.tab-changed(idx);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // NOW PLAYING OVERLAY
+    if show-now-playing: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #0E1015;
+
+        TouchArea {} // block clicks behind
+
+        VerticalLayout {
+            padding-top: 40px;
+            padding-bottom: 28px;
+            padding-left: 24px;
+            padding-right: 24px;
+            spacing: 18px;
+
+            // Top row
+            HorizontalLayout {
+                alignment: space-between;
+                ActionChip {
+                    label: "Schließen";
+                    clicked => { root.show-now-playing = false; }
+                }
+                Text {
+                    text: current-format;
+                    color: #8B7BFF;
+                    font-size: 12px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Large Cover Art
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 240px;
+                    height: 240px;
+                    border-radius: 20px;
+                    background: #1B2030;
+                    clip: true;
+
+                    if current-has-cover: Image {
+                        source: current-cover;
+                        width: 240px;
+                        height: 240px;
+                        image-fit: cover;
+                    }
+                    if !current-has-cover: NoteIcon {
+                        icon-color: #6C63FF;
+                        width: 72px; height: 72px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+            }
+
+            // Title & Artist
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: current-title;
+                    color: #F4F6FC;
+                    font-size: 20px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    text: current-artist + " • " + current-album;
+                    color: #939BB5;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            // Seek Slider
+            VerticalLayout {
+                spacing: 4px;
+                Slider {
+                    minimum: 0;
+                    maximum: max(1, root.duration-ms);
+                    value: root.position-ms;
+                    released(val) => { root.seek-to(val); }
+                }
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: root.position-text;
+                        color: #8E96B0;
+                        font-size: 12px;
+                    }
+                    Text {
+                        text: root.duration-text;
+                        color: #8E96B0;
+                        font-size: 12px;
+                    }
+                }
+            }
+
+            // Primary Playback Controls
+            HorizontalLayout {
+                alignment: space-around;
+                ActionChip {
+                    label: "Shuffle";
+                    active: root.shuffle-enabled;
+                    clicked => { root.toggle-shuffle(); }
+                }
+                ActionChip {
+                    label: "Prev";
+                    clicked => { root.play-previous(); }
+                }
+                Rectangle {
+                    width: 64px;
+                    height: 64px;
+                    border-radius: 32px;
+                    background: #6C63FF;
+                    if is-playing: PauseIcon {
+                        icon-color: #FFFFFF;
+                        width: 28px; height: 28px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    if !is-playing: PlayIcon {
+                        icon-color: #FFFFFF;
+                        width: 28px; height: 28px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    TouchArea {
+                        clicked => { root.toggle-play-pause(); }
+                    }
+                }
+                ActionChip {
+                    label: "Next";
+                    clicked => { root.play-next(); }
+                }
+                ActionChip {
+                    label: repeat-mode == 2 ? "Repeat 1" : (repeat-mode == 1 ? "Repeat Alle" : "Repeat");
+                    active: repeat-mode > 0;
+                    clicked => { root.cycle-repeat(); }
+                }
+            }
+
+            // Secondary Controls
+            HorizontalLayout {
+                alignment: space-around;
+                ActionChip {
+                    label: current-is-favorite ? "Favorit: An" : "Favorit";
+                    active: current-is-favorite;
+                    clicked => { root.toggle-favorite(root.current-song-id); }
+                }
+                ActionChip {
+                    label: round(root.playback-speed * 100) / 100 + "x";
+                    active: root.playback-speed != 1.0;
+                    clicked => { root.cycle-speed(); }
+                }
+                ActionChip {
+                    label: "+ Playlist";
+                    clicked => { root.open-playlist-picker(root.current-song-id); }
+                }
+            }
+        }
+    }
+
+    // SLEEP TIMER MODAL
+    if show-sleep-timer: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #000000AA;
+        TouchArea { clicked => { root.show-sleep-timer = false; } }
+
+        Rectangle {
+            width: min(340px, parent.width - 32px);
+            height: 290px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 16px;
+            background: #181C28;
+            border-width: 1px;
+            border-color: #2E3446;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+                Text {
+                    text: "Sleep Timer (" + root.sleep-timer-label + ")";
+                    color: #F4F6FC;
+                    font-size: 17px;
+                    font-weight: 700;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    ActionChip { label: "10 min"; clicked => { root.start-sleep-countdown(10); } }
+                    ActionChip { label: "15 min"; clicked => { root.start-sleep-countdown(15); } }
+                    ActionChip { label: "30 min"; clicked => { root.start-sleep-countdown(30); } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    ActionChip { label: "45 min"; clicked => { root.start-sleep-countdown(45); } }
+                    ActionChip { label: "60 min"; clicked => { root.start-sleep-countdown(60); } }
+                    ActionChip { label: "Track-Ende"; clicked => { root.start-sleep-end-of-track(); } }
+                }
+                HorizontalLayout {
+                    alignment: space-between;
+                    ActionChip {
+                        label: "Timer aus";
+                        clicked => { root.cancel-sleep-timer(); }
+                    }
+                    ActionChip {
+                        label: "Fertig";
+                        active: true;
+                        clicked => { root.show-sleep-timer = false; }
+                    }
+                }
+            }
+        }
+    }
+
+    // EQUALIZER MODAL
+    if show-equalizer: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #000000AA;
+        TouchArea { clicked => { root.show-equalizer = false; } }
+
+        Rectangle {
+            width: min(360px, parent.width - 24px);
+            height: min(500px, parent.height - 80px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 16px;
+            background: #181C28;
+            border-width: 1px;
+            border-color: #2E3446;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Equalizer & Bass Boost";
+                        color: #F4F6FC;
+                        font-size: 17px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Switch {
+                        checked <=> root.eq-enabled;
+                        toggled => { root.set-eq-enabled(root.eq-enabled); }
+                    }
+                }
+
+                if !eq-available: Text {
+                    text: "Starte zuerst einen Song, um den Equalizer zu initialisieren.";
+                    color: #939BB5;
+                    wrap: word-wrap;
+                }
+
+                if eq-available: ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 10px;
+                        for band in eq-bands: VerticalLayout {
+                            spacing: 2px;
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text { text: band.freq-label; color: #C5CBE0; font-size: 12px; }
+                                Text { text: round(band.level-mb / 100) + " dB"; color: #8B7BFF; font-size: 12px; }
+                            }
+                            Slider {
+                                minimum: root.eq-min-mb;
+                                maximum: root.eq-max-mb;
+                                value: band.level-mb;
+                                released(val) => { root.set-eq-band(band.index, round(val)); }
+                            }
+                        }
+                        if bass-boost-available: VerticalLayout {
+                            spacing: 2px;
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text { text: "Bass Boost"; color: #C5CBE0; font-size: 12px; }
+                                Text { text: round(root.bass-boost-strength / 10) + "%"; color: #8B7BFF; font-size: 12px; }
+                            }
+                            Slider {
+                                minimum: 0;
+                                maximum: 1000;
+                                value: root.bass-boost-strength;
+                                released(val) => { root.set-bass-boost(round(val)); }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    ActionChip {
+                        label: "Schließen";
+                        active: true;
+                        clicked => { root.show-equalizer = false; }
+                    }
+                }
+            }
+        }
+    }
+
+    // PLAYLIST PICKER MODAL
+    if show-playlist-picker: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #000000AA;
+        TouchArea { clicked => { root.show-playlist-picker = false; } }
+
+        Rectangle {
+            width: min(340px, parent.width - 32px);
+            height: 360px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 16px;
+            background: #181C28;
+            border-width: 1px;
+            border-color: #2E3446;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+                Text {
+                    text: "Zur Playlist hinzufügen";
+                    color: #F4F6FC;
+                    font-size: 17px;
+                    font-weight: 700;
+                }
+                ListView {
+                    vertical-stretch: 1;
+                    for pl in playlists: Rectangle {
+                        height: 46px;
+                        border-radius: 8px;
+                        background: #222634;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            alignment: space-between;
+                            Text {
+                                text: pl.name;
+                                color: #F0F2F8;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: pl.song-count + " Titel";
+                                color: #8E96B0;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        TouchArea {
+                            clicked => {
+                                root.add-to-playlist(pl.id);
+                                root.show-playlist-picker = false;
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    ActionChip {
+                        label: "Abbrechen";
+                        clicked => { root.show-playlist-picker = false; }
+                    }
+                }
+            }
+        }
+    }
+}

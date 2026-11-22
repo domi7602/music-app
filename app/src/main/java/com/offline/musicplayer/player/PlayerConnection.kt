@@ -1,0 +1,384 @@
+package com.offline.musicplayer.player
+
+import android.content.ComponentName
+import android.content.Context
+import android.net.Uri
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.common.Timeline
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import com.offline.musicplayer.model.RepeatModeOption
+import com.offline.musicplayer.model.Song
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+data class PlaybackUiState(
+    val currentMediaId: String? = null,
+    val currentUri: String? = null,
+    val currentTitle: String? = null,
+    val currentArtist: String? = null,
+    val currentAlbum: String? = null,
+    val queueMediaIds: List<String> = emptyList(),
+    val currentQueueIndex: Int = -1,
+    val isPlaying: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val shuffleEnabled: Boolean = false,
+    val repeatMode: RepeatModeOption = RepeatModeOption.OFF,
+    val playbackSpeed: Float = 1.0f
+)
+
+class PlayerConnection(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var controller: MediaController? = null
+    private var progressJob: Job? = null
+    private var pendingAction: ((MediaController) -> Unit)? = null
+    private var hasExplicitPlayback = false
+    private var hasAttemptedRestore = false
+
+    private val _state = MutableStateFlow(
+        PlaybackUiState(playbackSpeed = PlaybackStateStore.loadSpeed(appContext))
+    )
+    val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
+
+    private val playerListener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) {
+            syncFromPlayer(player)
+            PlaybackStateStore.persistFromPlayer(appContext, player)
+        }
+
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            controller?.let(::syncFromPlayer)
+        }
+    }
+
+    fun connect() {
+        if (controllerFuture != null) return
+        val token = SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java))
+        val future = MediaController.Builder(appContext, token).buildAsync()
+        controllerFuture = future
+        future.addListener(
+            {
+                runCatching {
+                    val mediaController = future.get()
+                    controller = mediaController
+                    mediaController.addListener(playerListener)
+                    val action = pendingAction
+                    pendingAction = null
+                    action?.invoke(mediaController)
+                    syncFromPlayer(mediaController)
+                    startProgressPolling()
+                }
+            },
+            ContextCompat.getMainExecutor(appContext)
+        )
+    }
+
+    fun disconnect() {
+        controller?.let { PlaybackStateStore.persistFromPlayer(appContext, it) }
+        progressJob?.cancel()
+        progressJob = null
+        pendingAction = null
+        controller?.removeListener(playerListener)
+        controller = null
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
+        scope.cancel()
+    }
+
+    private fun withController(action: (MediaController) -> Unit) {
+        val current = controller
+        if (current != null) {
+            action(current)
+        } else {
+            pendingAction = action
+            connect()
+        }
+    }
+
+    fun markExternalPlaybackPending() {
+        hasExplicitPlayback = true
+    }
+
+    fun playSongs(songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false) {
+        if (songs.isEmpty()) return
+        hasExplicitPlayback = true
+
+        withController { player ->
+            val safeIndex = startIndex.coerceIn(0, songs.lastIndex)
+            val mediaItems = songs.map { it.toMediaItem() }
+            player.shuffleModeEnabled = shuffle
+            val chosenIndex = if (shuffle && startIndex == 0) {
+                songs.indices.random()
+            } else {
+                safeIndex
+            }
+            player.setMediaItems(mediaItems, chosenIndex, 0L)
+            player.prepare()
+            player.play()
+            syncFromPlayer(player)
+            PlaybackStateStore.persistFromPlayer(appContext, player)
+        }
+    }
+
+    fun playExternalUri(
+        uri: Uri,
+        title: String,
+        artist: String = "Lokale Datei",
+        album: String = "Einzeldatei"
+    ) {
+        hasExplicitPlayback = true
+        withController { player ->
+            val item = MediaItem.Builder()
+                .setMediaId("external:$uri")
+                .setUri(uri)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(title)
+                        .setArtist(artist)
+                        .setAlbumTitle(album)
+                        .build()
+                )
+                .build()
+            player.shuffleModeEnabled = false
+            player.setMediaItem(item)
+            player.prepare()
+            player.play()
+            syncFromPlayer(player)
+        }
+    }
+
+    fun restoreQueueIfEmpty(allSongs: List<Song>) {
+        if (hasExplicitPlayback || hasAttemptedRestore || allSongs.isEmpty()) return
+        hasAttemptedRestore = true
+
+        val saved = PlaybackStateStore.loadState(appContext) ?: return
+        val byId = allSongs.associateBy { it.id }
+        val restoredSongs = saved.queueSongIds.mapNotNull { byId[it] }
+        if (restoredSongs.isEmpty()) return
+
+        val targetId = saved.queueSongIds.getOrNull(saved.currentIndex)
+        val restoredIndex = if (targetId != null) {
+            restoredSongs.indexOfFirst { it.id == targetId }.takeIf { it >= 0 } ?: 0
+        } else {
+            0
+        }
+
+        val action: (MediaController) -> Unit = { player ->
+            if (player.mediaItemCount == 0 && !hasExplicitPlayback) {
+                player.shuffleModeEnabled = saved.shuffleEnabled
+                player.repeatMode = PlaybackStateStore.playerRepeatFromOption(saved.repeatMode)
+                player.setPlaybackSpeed(saved.playbackSpeed)
+                player.setMediaItems(
+                    restoredSongs.map { it.toMediaItem() },
+                    restoredIndex,
+                    saved.positionMs
+                )
+                player.prepare()
+                syncFromPlayer(player)
+            }
+        }
+
+        val current = controller
+        if (current != null) {
+            action(current)
+        } else if (pendingAction == null) {
+            pendingAction = action
+            connect()
+        }
+    }
+
+    fun togglePlayPause() {
+        val player = controller ?: return
+        if (player.isPlaying) {
+            player.pause()
+        } else {
+            if (player.playbackState == Player.STATE_ENDED) {
+                player.seekTo(0L)
+            }
+            player.play()
+        }
+        PlaybackStateStore.persistFromPlayer(appContext, player)
+    }
+
+    fun next() {
+        val player = controller ?: return
+        if (player.hasNextMediaItem()) {
+            player.seekToNextMediaItem()
+        } else if (player.mediaItemCount > 0) {
+            player.seekTo(0, 0L)
+        }
+        if (!player.isPlaying) player.play()
+    }
+
+    fun previous() {
+        val player = controller ?: return
+        if (player.currentPosition > 3000L || !player.hasPreviousMediaItem()) {
+            player.seekTo(0L)
+        } else {
+            player.seekToPreviousMediaItem()
+        }
+    }
+
+    fun seekTo(positionMs: Long) {
+        val player = controller ?: return
+        player.seekTo(positionMs.coerceAtLeast(0L))
+        _state.value = _state.value.copy(positionMs = player.currentPosition.coerceAtLeast(0L))
+        PlaybackStateStore.persistFromPlayer(appContext, player)
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 2.0f)
+        PlaybackStateStore.saveSpeed(appContext, clamped)
+        _state.value = _state.value.copy(playbackSpeed = clamped)
+        withController { player ->
+            player.setPlaybackSpeed(clamped)
+            syncFromPlayer(player)
+        }
+    }
+
+    fun toggleShuffle() {
+        val player = controller ?: return
+        player.shuffleModeEnabled = !player.shuffleModeEnabled
+        syncFromPlayer(player)
+        PlaybackStateStore.persistFromPlayer(appContext, player)
+    }
+
+    fun cycleRepeatMode() {
+        val player = controller ?: return
+        player.repeatMode = when (player.repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+        syncFromPlayer(player)
+        PlaybackStateStore.persistFromPlayer(appContext, player)
+    }
+
+    fun playQueueIndex(index: Int) {
+        val player = controller ?: return
+        if (index !in 0 until player.mediaItemCount) return
+        player.seekTo(index, 0L)
+        player.play()
+    }
+
+    fun addToQueueNext(song: Song) {
+        hasExplicitPlayback = true
+        withController { player ->
+            val item = song.toMediaItem()
+            if (player.mediaItemCount == 0) {
+                player.setMediaItem(item)
+                player.prepare()
+                player.play()
+            } else {
+                val insertIndex = (player.currentMediaItemIndex + 1).coerceAtMost(player.mediaItemCount)
+                player.addMediaItem(insertIndex, item)
+            }
+            syncFromPlayer(player)
+            PlaybackStateStore.persistFromPlayer(appContext, player)
+        }
+    }
+
+    fun addToQueueEnd(song: Song) {
+        hasExplicitPlayback = true
+        withController { player ->
+            val item = song.toMediaItem()
+            if (player.mediaItemCount == 0) {
+                player.setMediaItem(item)
+                player.prepare()
+                player.play()
+            } else {
+                player.addMediaItem(item)
+            }
+            syncFromPlayer(player)
+            PlaybackStateStore.persistFromPlayer(appContext, player)
+        }
+    }
+
+    fun removeFromQueue(index: Int) {
+        val player = controller ?: return
+        if (index !in 0 until player.mediaItemCount) return
+        player.removeMediaItem(index)
+        syncFromPlayer(player)
+        PlaybackStateStore.persistFromPlayer(appContext, player)
+    }
+
+    private fun startProgressPolling() {
+        progressJob?.cancel()
+        progressJob = scope.launch {
+            var ticks = 0
+            while (true) {
+                val player = controller
+                if (player != null) {
+                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    val dur = player.duration.takeIf { it > 0L } ?: _state.value.durationMs
+                    if (pos != _state.value.positionMs || dur != _state.value.durationMs) {
+                        _state.value = _state.value.copy(positionMs = pos, durationMs = dur)
+                    }
+                    if (player.isPlaying) {
+                        ticks += 1
+                        if (ticks >= 12) {
+                            ticks = 0
+                            PlaybackStateStore.persistFromPlayer(appContext, player)
+                        }
+                    }
+                }
+                delay(if (controller?.isPlaying == true) 250L else 600L)
+            }
+        }
+    }
+
+    private fun syncFromPlayer(player: Player) {
+        val queueIds = (0 until player.mediaItemCount).map { idx ->
+            player.getMediaItemAt(idx).mediaId
+        }
+        val currentItem = player.currentMediaItem
+
+        _state.value = PlaybackUiState(
+            currentMediaId = currentItem?.mediaId,
+            currentUri = currentItem?.localConfiguration?.uri?.toString(),
+            currentTitle = currentItem?.mediaMetadata?.title?.toString(),
+            currentArtist = currentItem?.mediaMetadata?.artist?.toString(),
+            currentAlbum = currentItem?.mediaMetadata?.albumTitle?.toString(),
+            queueMediaIds = queueIds,
+            currentQueueIndex = player.currentMediaItemIndex,
+            isPlaying = player.isPlaying,
+            positionMs = player.currentPosition.coerceAtLeast(0L),
+            durationMs = player.duration.takeIf { it > 0L } ?: 0L,
+            shuffleEnabled = player.shuffleModeEnabled,
+            repeatMode = PlaybackStateStore.repeatOptionFromPlayer(player.repeatMode),
+            playbackSpeed = player.playbackParameters.speed.coerceIn(0.5f, 2.0f)
+        )
+    }
+
+    private fun Song.toMediaItem(): MediaItem {
+        return MediaItem.Builder()
+            .setMediaId(id.toString())
+            .setUri(contentUri)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setArtist(artist)
+                    .setAlbumTitle(album)
+                    .setArtworkUri(albumArtUri)
+                    .build()
+            )
+            .build()
+    }
+}
