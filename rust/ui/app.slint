@@ -339,7 +339,6 @@ component SongRow inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    title: "Music";
     background: Theme.bg;
     default-font-size: 14px;
 
@@ -464,9 +463,9 @@ export component AppWindow inherits Window {
         padding-bottom: 16px;
         spacing: 0px;
 
-        // Top Header
+        // Top Header — schlank ohne Wortmarke: Titelanzahl links, Aktionen rechts
         Rectangle {
-            height: 56px;
+            height: 48px;
             background: Theme.bg;
             HorizontalLayout {
                 padding-left: 16px;
@@ -474,19 +473,11 @@ export component AppWindow inherits Window {
                 spacing: 10px;
                 alignment: space-between;
 
-                VerticalLayout {
-                    alignment: center;
-                    Text {
-                        text: "Music";
-                        color: Theme.text-1;
-                        font-size: 20px;
-                        font-weight: 700;
-                    }
-                    Text {
-                        text: total-song-count + " Titel";
-                        color: Theme.text-4;
-                        font-size: 11px;
-                    }
+                Text {
+                    text: total-song-count + " Titel";
+                    color: Theme.text-4;
+                    font-size: 12px;
+                    vertical-alignment: center;
                 }
 
                 HorizontalLayout {
