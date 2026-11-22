@@ -96,7 +96,7 @@ pub fn request_audio_permission() {
         env.call_static_method(
             cls,
             "requestAudioPermission",
-            "(Landroid/app/Activity;)V",
+            "(Landroid/content/Context;)V",
             &[JValue::Object(ctx)],
         )?;
         Ok(())
@@ -109,7 +109,7 @@ pub fn open_app_settings() {
         env.call_static_method(
             cls,
             "openAppSettings",
-            "(Landroid/app/Activity;)V",
+            "(Landroid/content/Context;)V",
             &[JValue::Object(ctx)],
         )?;
         Ok(())
@@ -443,4 +443,43 @@ pub fn get_visualizer_bands() -> Option<[f32; 24]> {
         env.get_float_array_region(arr, 0, &mut bands)?;
         Ok(bands)
     })
+}
+
+/// Native Track-Löschung anfordern: Android 10+ zeigt darauf den
+/// System-Bestätigungsdialog (MediaStore.createDeleteRequest) — die App
+/// selbst löscht nichts, sie startet nur den Request. Die Activity kommt
+/// aus dem ndk-Context (wie bei requestAudioPermission); der App-Context
+/// könnte startIntentSenderForResult nicht starten.
+pub fn request_delete_track(uri: &str) {
+    let _ = with_env(|env, ctx| {
+        let cls = find_bridge_class(env, ctx)?;
+        let juri = env.new_string(uri)?;
+        env.call_static_method(
+            cls,
+            "requestDeleteTrack",
+            "(Landroid/content/Context;Ljava/lang/String;)V",
+            &[JValue::Object(ctx), JValue::Object(&juri)],
+        )?;
+        Ok(())
+    });
+}
+
+/// True, sobald der System-Dialog bestätigt wurde (einmalig; danach clear).
+pub fn peek_delete_result() -> bool {
+    with_env(|env, ctx| {
+        let cls = find_bridge_class(env, ctx)?;
+        let res = env
+            .call_static_method(cls, "peekDeleteResult", "()Z", &[])?
+            .z()?;
+        Ok(res)
+    })
+    .unwrap_or(false)
+}
+
+pub fn clear_delete_result() {
+    let _ = with_env(|env, ctx| {
+        let cls = find_bridge_class(env, ctx)?;
+        env.call_static_method(cls, "clearDeleteResult", "()V", &[])?;
+        Ok(())
+    });
 }

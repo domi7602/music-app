@@ -14,6 +14,7 @@ class MainActivity : NativeActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AndroidBridge.attachActivity(this)
         handleIncomingIntent(intent)
     }
 
@@ -23,6 +24,19 @@ class MainActivity : NativeActivity() {
             setIntent(intent)
             handleIncomingIntent(intent)
         }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == AndroidBridge.REQ_DELETE_TRACK) {
+            // System-Bestätigungsdialog für MediaStore.createDeleteRequest
+            AndroidBridge.onDeleteActivityResult(resultCode == RESULT_OK)
+        }
+    }
+
+    override fun onDestroy() {
+        AndroidBridge.detachActivity()
+        super.onDestroy()
     }
 
     private fun handleIncomingIntent(intent: Intent?) {

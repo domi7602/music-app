@@ -84,6 +84,12 @@ export global I18n {
     out property <string> settings: language == 1 ? "Settings" : "Einstellungen";
     out property <string> accent-color: language == 1 ? "Accent color" : "Akzentfarbe";
     out property <string> language-label: language == 1 ? "Language" : "Sprache";
+    // Native Track-Entfernung
+    out property <string> delete-track: language == 1 ? "Delete" : "Löschen";
+    out property <string> delete-title: language == 1 ? "Delete track?" : "Track löschen?";
+    out property <string> delete-body-suffix: language == 1
+        ? " will be deleted from your device."
+        : " wird von deinem Gerät gelöscht.";
 }
 
 export struct SongItem {
@@ -241,15 +247,18 @@ component TimerIcon inherits Path {
 component ActionChip inherits Rectangle {
     in property <string> label;
     in property <bool> active: false;
+    // Destruktive Aktion (Löschen): roter Akzent statt Violettblau
+    in property <bool> destructive: false;
     callback clicked();
 
     height: 34px;
     min-width: 64px;
     border-radius: 17px;
     // Pressed-Feedback: Fläche hellt sich auf, Border zieht nach
-    background: active ? Theme.accent : (ta.pressed ? Theme.surface-2 : Theme.surface-3);
+    background: active ? (destructive ? Theme.danger : Theme.accent) : (ta.pressed ? Theme.surface-2 : Theme.surface-3);
     border-width: 1px;
-    border-color: active ? Theme.accent-2 : (ta.pressed ? Theme.text-5 : Theme.border);
+    border-color: active ? (destructive ? Theme.danger : Theme.accent-2)
+        : (destructive ? Theme.danger : (ta.pressed ? Theme.text-5 : Theme.border));
 
     HorizontalLayout {
         padding-left: 12px;
@@ -257,7 +266,7 @@ component ActionChip inherits Rectangle {
         alignment: center;
         Text {
             text: root.label;
-            color: active ? Theme.on-accent : Theme.text-2;
+            color: active ? Theme.on-accent : (destructive ? Theme.danger : Theme.text-2);
             font-size: 12px;
             font-weight: 600;
             vertical-alignment: center;
@@ -457,6 +466,7 @@ export component AppWindow inherits Window {
     in-out property <int> sleep-timer-mode: 0;
     in-out property <bool> show-settings: false;
     in-out property <int> accent-index: 0;
+    in-out property <bool> show-delete-confirm: false;
     in-out property <bool> favorites-only: false;
     in-out property <int> favorite-count: 0;
 
@@ -561,6 +571,7 @@ export component AppWindow inherits Window {
     callback delete-playlist(int /* playlist_id */);
     callback set-accent(int /* palette_index */);
     callback set-language(int /* 0 = DE, 1 = EN */);
+    callback delete-current-track();
 
     // Main Layout
     VerticalLayout {
@@ -1516,6 +1527,11 @@ export component AppWindow inherits Window {
                     label: "+ Playlist";
                     clicked => { root.open-playlist-picker(root.current-song-id); }
                 }
+                ActionChip {
+                    label: I18n.delete-track;
+                    destructive: true;
+                    clicked => { root.show-delete-confirm = true; }
+                }
             }
         }
     }
@@ -1927,6 +1943,89 @@ export component AppWindow inherits Window {
                     label: I18n.done;
                     active: true;
                     clicked => { root.show-settings = false; }
+                }
+            }
+        }
+    }
+
+    // DELETE CONFIRM MODAL — der eigentliche Löschvorgang läuft über den
+    // System-Dialog von MediaStore.createDeleteRequest (Android 10+);
+    // hier wird nur die App-seitige Absicherung gezeigt.
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.scrim;
+        opacity: modal-alpha;
+        visible: modal-alpha > 0;
+
+        property <float> modal-alpha: 0;
+        property <length> card-lift: 24px;
+
+        states [
+            del-open when root.show-delete-confirm: {
+                modal-alpha: 1;
+                card-lift: 0px;
+                in {
+                    animate modal-alpha { duration: 160ms; easing: ease-out; }
+                    animate card-lift { duration: 200ms; easing: ease-out; }
+                }
+            }
+            del-closed when !root.show-delete-confirm: {
+                modal-alpha: 0;
+                card-lift: 24px;
+                in {
+                    animate modal-alpha { duration: 140ms; easing: ease-in; }
+                    animate card-lift { duration: 140ms; easing: ease-in; }
+                }
+            }
+        ]
+
+        TouchArea { clicked => { root.show-delete-confirm = false; } }
+
+        Rectangle {
+            width: min(340px, parent.width - 32px);
+            height: 240px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2 + card-lift;
+            border-radius: 16px;
+            background: Theme.surface-2;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+
+                Text {
+                    text: I18n.delete-title;
+                    color: Theme.text-1;
+                    font-size: 17px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: "'" + root.current-title + "'" + I18n.delete-body-suffix;
+                    color: Theme.text-3;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: end;
+                    ActionChip {
+                        label: I18n.cancel;
+                        clicked => { root.show-delete-confirm = false; }
+                    }
+                    ActionChip {
+                        label: I18n.delete-track;
+                        destructive: true;
+                        active: true;
+                        clicked => {
+                            root.show-delete-confirm = false;
+                            root.delete-current-track();
+                        }
+                    }
                 }
             }
         }

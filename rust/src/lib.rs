@@ -612,6 +612,19 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
         });
     }
 
+    // Native Track-Entfernung: URI des aktuellen Songs an Kotlin reichen —
+    // der System-Dialog übernimmt die eigentliche Bestätigung.
+    {
+        let st = Rc::clone(&state);
+        ui.on_delete_current_track(move || {
+            if let Ok(s) = st.try_borrow() {
+                if let Some(song) = s.song_by_id(s.current_song_id) {
+                    android_bridge::request_delete_track(&song.content_uri);
+                }
+            }
+        });
+    }
+
     let has_perm = android_bridge::has_audio_permission();
     ui.set_has_permission(has_perm);
 
@@ -1057,6 +1070,14 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
             move || {
                 let Some(ui) = ui_weak.upgrade() else { return };
                 let Ok(mut s) = st.try_borrow_mut() else { return };
+
+                // 0. Native Delete: vom System-Dialog bestätigte Löschung —
+                // Queue weiter (Datei ist weg) + Bibliothek neu scannen
+                if android_bridge::peek_delete_result() {
+                    android_bridge::clear_delete_result();
+                    android_bridge::play_next();
+                    s.start_scan(&ui);
+                }
 
                 // 1. Permission nur abfragen, solange sie fehlt
                 if !ui.get_has_permission() && android_bridge::has_audio_permission() {

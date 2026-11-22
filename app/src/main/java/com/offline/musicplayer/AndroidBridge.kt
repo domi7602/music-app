@@ -12,7 +12,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Log
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.offline.musicplayer.data.MusicRepository
@@ -56,9 +58,27 @@ object AndroidBridge {
         return ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
     }
 
+    // Echte Activity-Referenz: der ndk-Context, den Rust über JNI bekommt, ist
+    // android.app.Application, NICHT die Activity — JNI-Typchecks gegen
+    // (Activity)-Signaturen wuerden den Prozess abwuergen (SIGABRT
+    // 'bad arguments'). Deshalb registriert MainActivity sich hier, und alle
+    // Activity-benoetigenden Calls nehmen Context (typsicher mit Application)
+    // und greifen intern auf currentActivity zu.
+    @Volatile
+    private var currentActivity: Activity? = null
+
+    fun attachActivity(activity: Activity) {
+        currentActivity = activity
+    }
+
+    fun detachActivity() {
+        currentActivity = null
+    }
+
     @JvmStatic
-    fun requestAudioPermission(activity: Activity) {
+    fun requestAudioPermission(context: Context) {
         mainHandler.post {
+            val activity = currentActivity ?: return@post
             val perms = buildList {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     add(Manifest.permission.READ_MEDIA_AUDIO)
@@ -72,8 +92,9 @@ object AndroidBridge {
     }
 
     @JvmStatic
-    fun openAppSettings(activity: Activity) {
+    fun openAppSettings(context: Context) {
         mainHandler.post {
+            val activity = currentActivity ?: return@post
             val intent = Intent(
                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 Uri.fromParts("package", activity.packageName, null)
@@ -424,4 +445,63 @@ object AndroidBridge {
     }
 
     private var lastVizGetLog = 0L
+
+    // ---------------------------------------------------------------
+    // Native Track-Entfernung
+    // ---------------------------------------------------------------
+
+    // Android 10+: MediaStore.createDeleteRequest zeigt einen SYSTEM-Bestätigungs-
+    // Dialog (kein stilles Löschen möglich — Privacy by Design). Das Ergebnis
+    // kommt per onActivityResult zurück und wird über ein Pending-Flag an den
+    // Rust-Sync-Tick weitergereicht (gleiches Muster wie pendingExternalAudioUri).
+    @Volatile
+    private var pendingDeleteResult: Boolean? = null
+
+    @JvmStatic
+    fun requestDeleteTrack(context: Context, uri: String) {
+        mainHandler.post {
+            val activity = currentActivity
+                ?: run {
+                    Log.e("MusicBridge", "requestDeleteTrack: keine Activity registriert")
+                    return@post
+                }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    // NUR eine Activity kann startIntentSenderForResult starten;
+                    // der App-Context waere hier stumm gescheitert.
+                    val pending = MediaStore.createDeleteRequest(
+                        activity.contentResolver, listOf(Uri.parse(uri))
+                    )
+                    activity.startIntentSenderForResult(
+                        pending.intentSender, REQ_DELETE_TRACK, null, 0, 0, 0
+                    )
+                } else {
+                    // Legacy (< Android 10): direkter Delete (WRITE_EXTERNAL_STORAGE)
+                    val deleted = activity.contentResolver.delete(Uri.parse(uri), null, null)
+                    Log.i("MusicBridge", "legacy delete rows=$deleted")
+                    pendingDeleteResult = deleted > 0
+                }
+            } catch (e: Exception) {
+                Log.e("MusicBridge", "requestDeleteTrack failed", e)
+                pendingDeleteResult = false
+            }
+        }
+    }
+
+    /** Von MainActivity.onActivityResult gerufen. */
+    fun onDeleteActivityResult(confirmed: Boolean) {
+        pendingDeleteResult = confirmed
+        Log.i("MusicBridge", "delete result: $confirmed")
+    }
+
+    /** Rust-Sync fragt ab: true nur bei bestätigter Löschung. */
+    @JvmStatic
+    fun peekDeleteResult(): Boolean = pendingDeleteResult == true
+
+    @JvmStatic
+    fun clearDeleteResult() {
+        pendingDeleteResult = null
+    }
+
+    const val REQ_DELETE_TRACK = 4242
 }
