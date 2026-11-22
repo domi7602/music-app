@@ -1,3 +1,8 @@
 <resources>
-    <style name="Theme.KlangOffline" parent="android:Theme.Material.Light.NoActionBar" />
+    <!-- Dunkles Startfenster: verhindert den weißen Flash, bis Slint den
+         ersten Frame (#0E1015) rendert. Vorher: Theme.Material.Light -> weiß. -->
+    <style name="Theme.KlangOffline" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/music_bg</item>
+        <item name="android:colorBackground">@color/music_bg</item>
+    </style>
 </resources>

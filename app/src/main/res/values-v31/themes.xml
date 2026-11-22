@@ -1,0 +1,10 @@
+<resources>
+    <!-- Android 12+: System-SplashScreen dunkel hinterlegen statt Standardweiß.
+         Achtung: Styles überschreiben sich über Qualifier komplett, daher
+         müssen windowBackground/colorBackground hier erneut gesetzt werden. -->
+    <style name="Theme.KlangOffline" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/music_bg</item>
+        <item name="android:colorBackground">@color/music_bg</item>
+        <item name="android:windowSplashScreenBackground">@color/music_bg</item>
+    </style>
+</resources>
