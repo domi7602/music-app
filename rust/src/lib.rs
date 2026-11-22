@@ -8,8 +8,7 @@ use crate::library::{
     build_albums, build_artists, build_folders, filter_songs, prepare_songs, sort_songs,
 };
 use crate::models::{
-    format_duration_ms, Album, Artist, MusicFolder, Playlist, RepeatMode, SleepTimerMode, Song,
-    SortOption,
+    format_duration_ms, Album, Artist, MusicFolder, Playlist, RepeatMode, Song, SortOption,
 };
 use log::info;
 use slint::{
@@ -21,7 +20,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 slint::include_modules!();
 
@@ -122,9 +121,6 @@ struct AppState {
     current_song_id: i64,
     repeat_mode: RepeatMode,
     playback_speed: f32,
-
-    sleep_mode: SleepTimerMode,
-    sleep_end_at: Option<Instant>,
 }
 
 impl AppState {
@@ -170,8 +166,6 @@ impl AppState {
             current_song_id: -1,
             repeat_mode: RepeatMode::Off,
             playback_speed: 1.0,
-            sleep_mode: SleepTimerMode::Off,
-            sleep_end_at: None,
         }
     }
 
@@ -850,16 +844,14 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
         });
     }
 
-    // Sleep Timer
+    // Sleep Timer — Enforcement im Kotlin-SleepTimerController (PlaybackService):
+    // Der Countdown läuft damit weiter, auch wenn die Activity (und damit der
+    // Slint-Event-Loop) bereits zerstört ist. Das UI-Label wird aus dem Snapshot gezogen.
     {
         let ui_weak = ui.as_weak();
-        let st = Rc::clone(&state);
         ui.on_start_sleep_countdown(move |minutes| {
             if let Some(ui) = ui_weak.upgrade() {
-                let mut s = st.borrow_mut();
-                s.sleep_mode = SleepTimerMode::Countdown;
-                s.sleep_end_at = Some(Instant::now() + Duration::from_secs((minutes as u64) * 60));
-                android_bridge::set_player_volume(1.0);
+                android_bridge::start_sleep_countdown(minutes);
                 ui.set_sleep_timer_active(true);
                 ui.set_sleep_timer_label(SharedString::from(format!("{minutes}:00")));
             }
@@ -867,12 +859,9 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
     }
     {
         let ui_weak = ui.as_weak();
-        let st = Rc::clone(&state);
         ui.on_start_sleep_end_of_track(move || {
             if let Some(ui) = ui_weak.upgrade() {
-                let mut s = st.borrow_mut();
-                s.sleep_mode = SleepTimerMode::EndOfTrack;
-                s.sleep_end_at = None;
+                android_bridge::start_sleep_end_of_track();
                 ui.set_sleep_timer_active(true);
                 ui.set_sleep_timer_label(SharedString::from("Track-Ende"));
             }
@@ -880,13 +869,9 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
     }
     {
         let ui_weak = ui.as_weak();
-        let st = Rc::clone(&state);
         ui.on_cancel_sleep_timer(move || {
             if let Some(ui) = ui_weak.upgrade() {
-                let mut s = st.borrow_mut();
-                s.sleep_mode = SleepTimerMode::Off;
-                s.sleep_end_at = None;
-                android_bridge::set_player_volume(1.0);
+                android_bridge::cancel_sleep_timer();
                 ui.set_sleep_timer_active(false);
                 ui.set_sleep_timer_label(SharedString::from("Aus"));
             }
@@ -983,18 +968,9 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
                 }
 
                 // 3. Playback snapshot sync
+                // (Track-Ende-Pause übernimmt der PlaybackService über consumeEndOfTrackIfActive)
                 if let Some(snap) = android_bridge::get_playback_snapshot() {
                     let prev_song_id = s.current_song_id;
-                    if s.sleep_mode == SleepTimerMode::EndOfTrack
-                        && prev_song_id != -1
-                        && snap.current_song_id != prev_song_id
-                    {
-                        android_bridge::pause_playback();
-                        s.sleep_mode = SleepTimerMode::Off;
-                        ui.set_sleep_timer_active(false);
-                        ui.set_sleep_timer_label(SharedString::from("Aus"));
-                    }
-
                     ui.set_is_playing(snap.is_playing);
                     ui.set_position_ms(snap.position_ms as f32);
                     ui.set_duration_ms(snap.duration_ms.max(1) as f32);
@@ -1005,6 +981,28 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
                     ui.set_playback_speed(snap.playback_speed);
                     s.repeat_mode = RepeatMode::from_i32(snap.repeat_mode);
                     s.playback_speed = snap.playback_speed;
+
+                    // Sleep-Timer-Label autoritativ aus dem Kotlin-Controller
+                    // (0 = aus, 1 = Countdown, 2 = Track-Ende)
+                    match snap.sleep_timer_mode {
+                        1 => {
+                            ui.set_sleep_timer_active(true);
+                            let rem = (snap.sleep_timer_remaining_ms.max(0) / 1000) as u64;
+                            let mins = rem / 60;
+                            let secs = rem % 60;
+                            ui.set_sleep_timer_label(SharedString::from(format!(
+                                "{mins}:{secs:02}"
+                            )));
+                        }
+                        2 => {
+                            ui.set_sleep_timer_active(true);
+                            ui.set_sleep_timer_label(SharedString::from("Track-Ende"));
+                        }
+                        _ => {
+                            ui.set_sleep_timer_active(false);
+                            ui.set_sleep_timer_label(SharedString::from("Aus"));
+                        }
+                    }
 
                     if snap.current_song_id != prev_song_id {
                         s.current_song_id = snap.current_song_id;
@@ -1024,28 +1022,6 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
                                 s.big_requested = song.id;
                                 s.push_job(song.id, BIG_ART_PX, true);
                             }
-                        }
-                    }
-                }
-
-                // 4. Sleep timer countdown
-                if s.sleep_mode == SleepTimerMode::Countdown {
-                    if let Some(end_at) = s.sleep_end_at {
-                        let now = Instant::now();
-                        if now >= end_at {
-                            android_bridge::pause_playback();
-                            android_bridge::set_player_volume(1.0);
-                            s.sleep_mode = SleepTimerMode::Off;
-                            s.sleep_end_at = None;
-                            ui.set_sleep_timer_active(false);
-                            ui.set_sleep_timer_label(SharedString::from("Aus"));
-                        } else {
-                            let rem = end_at.duration_since(now).as_secs();
-                            let mins = rem / 60;
-                            let secs = rem % 60;
-                            ui.set_sleep_timer_label(SharedString::from(format!(
-                                "{mins}:{secs:02}"
-                            )));
                         }
                     }
                 }

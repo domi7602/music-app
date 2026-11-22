@@ -134,13 +134,6 @@ impl RepeatMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SleepTimerMode {
-    Off = 0,
-    Countdown = 1,
-    EndOfTrack = 2,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct PlaybackSnapshot {
     #[serde(rename = "isPlaying")]
@@ -159,6 +152,11 @@ pub struct PlaybackSnapshot {
     pub playback_speed: f32,
     #[serde(rename = "queueIds")]
     pub queue_ids: Vec<i64>,
+    /// 0 = aus, 1 = Countdown, 2 = Track-Ende (autoritativ: Kotlin-SleepTimerController)
+    #[serde(rename = "sleepTimerMode", default)]
+    pub sleep_timer_mode: i32,
+    #[serde(rename = "sleepTimerRemainingMs", default)]
+    pub sleep_timer_remaining_ms: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]

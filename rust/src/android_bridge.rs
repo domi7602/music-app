@@ -19,7 +19,11 @@ where
     // `JObject::from_raw` doesn't own a local ref, so we wrap it in `ManuallyDrop` or pass `&activity`.
     let activity_ref = std::mem::ManuallyDrop::new(activity);
 
-    let result = f(&mut env, &activity_ref);
+    // Lokale JNI-Referenzen in einem Frame halten: Diese Threads kehren nie in einen
+    // Java-Frame zurück, ohne Frame würde jede Local-Ref bis zum Process-Ende leaken
+    // (Local-Ref-Table-Overflow / dauerhaft gepinnte Bitmap-Byte-Arrays). Der Frame
+    // wird nach dem Call gepoppt und gibt alle lokalen Referenzen frei.
+    let result = env.with_local_frame(16, |env| f(env, &activity_ref));
     if let Err(err) = &result {
         error!("JNI call error: {:?}", err);
         if env.exception_check().unwrap_or(false) {
@@ -274,6 +278,24 @@ pub fn set_player_volume(volume: f32) {
         env.call_static_method(cls, "setPlayerVolume", "(F)V", &[JValue::Float(volume)])?;
         Ok(())
     });
+}
+
+// Sleep-Timer: Enforcement im Kotlin-SleepTimerController (läuft im PlaybackService),
+// damit der Countdown das Schließen der Activity überlebt.
+pub fn start_sleep_countdown(minutes: i32) {
+    let _ = with_env(|env, ctx| {
+        let cls = find_bridge_class(env, ctx)?;
+        env.call_static_method(cls, "startSleepCountdown", "(I)V", &[JValue::Int(minutes)])?;
+        Ok(())
+    });
+}
+
+pub fn start_sleep_end_of_track() {
+    call_void_bridge("startSleepEndOfTrack");
+}
+
+pub fn cancel_sleep_timer() {
+    call_void_bridge("cancelSleepTimer");
 }
 
 pub fn get_playback_snapshot() -> Option<PlaybackSnapshot> {

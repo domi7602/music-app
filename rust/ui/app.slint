@@ -949,10 +949,16 @@ export component AppWindow inherits Window {
         }
 
         // Bottom Navigation Bar
+        // safe-area-insets.bottom = echte Gestenzone (wird vom Android-Backend über
+        // WindowInsets geliefert): Der Balken läuft optisch bis zur Bildschirmkante
+        // durch, aber Labels und Touch-Ziele bleiben in den oberen 54px — sauber
+        // oberhalb der Android-Gestenzone.
         Rectangle {
-            height: 54px;
+            height: 54px + root.safe-area-insets.bottom;
             background: #12151D;
             HorizontalLayout {
+                width: parent.width;
+                height: 54px;
                 padding-left: 4px;
                 padding-right: 4px;
                 for item[idx] in [
@@ -989,7 +995,8 @@ export component AppWindow inherits Window {
 
         VerticalLayout {
             padding-top: 40px;
-            padding-bottom: 28px;
+            // Grundabstand + echte Gestenzone unten (statt geratener Konstante)
+            padding-bottom: 28px + root.safe-area-insets.bottom;
             padding-left: 24px;
             padding-right: 24px;
             spacing: 18px;

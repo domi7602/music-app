@@ -1,5 +1,6 @@
 package com.offline.musicplayer.player
 
+import android.os.SystemClock
 import com.offline.musicplayer.model.SleepTimerMode
 import com.offline.musicplayer.model.SleepTimerState
 import kotlinx.coroutines.CoroutineScope
@@ -46,7 +47,9 @@ object SleepTimerController {
         host?.setVolume(1.0f)
 
         val totalMs = minutes * 60_000L
-        val endTimeMs = System.currentTimeMillis() + totalMs
+        // elapsedRealtime läuft im Suspend weiter (anders als CLOCK_MONOTONIC) und
+        // springt nicht wie die Wanduhr — das richtige Uhrwerk für Sleep-Timer.
+        val endTimeMs = SystemClock.elapsedRealtime() + totalMs
         _state.value = SleepTimerState(
             mode = SleepTimerMode.COUNTDOWN,
             remainingMs = totalMs,
@@ -55,7 +58,7 @@ object SleepTimerController {
 
         timerJob = scope.launch {
             while (true) {
-                val remaining = (endTimeMs - System.currentTimeMillis()).coerceAtLeast(0L)
+                val remaining = (endTimeMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
                 _state.value = SleepTimerState(
                     mode = SleepTimerMode.COUNTDOWN,
                     remainingMs = remaining,

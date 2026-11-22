@@ -20,6 +20,7 @@ import com.offline.musicplayer.model.RepeatModeOption
 import com.offline.musicplayer.model.Song
 import com.offline.musicplayer.player.AudioEffectsController
 import com.offline.musicplayer.player.PlayerConnection
+import com.offline.musicplayer.player.SleepTimerController
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -291,6 +292,23 @@ object AndroidBridge {
         mainHandler.post { playerConnection?.setPlaybackSpeed(speed) }
     }
 
+    // Sleep-Timer: läuft im PlaybackService (SleepTimerController), überlebt das
+    // Schließen der Activity. Enforcement + Fade-out komplett auf Kotlin-Seite.
+    @JvmStatic
+    fun startSleepCountdown(minutes: Int) {
+        mainHandler.post { SleepTimerController.startCountdown(minutes) }
+    }
+
+    @JvmStatic
+    fun startSleepEndOfTrack() {
+        mainHandler.post { SleepTimerController.startEndOfTrack() }
+    }
+
+    @JvmStatic
+    fun cancelSleepTimer() {
+        mainHandler.post { SleepTimerController.cancel() }
+    }
+
     @JvmStatic
     fun setPlayerVolume(volume: Float) {
         // Handled via Media3/PlaybackService if needed; SleepTimer fade is optional
@@ -312,6 +330,10 @@ object AndroidBridge {
             idStr.toLongOrNull()?.let { qArr.put(it) }
         }
         obj.put("queueIds", qArr)
+        // Sleep-Timer-Zustand (OFF=0, COUNTDOWN=1, END_OF_TRACK=2)
+        val timerState = SleepTimerController.state.value
+        obj.put("sleepTimerMode", timerState.mode.ordinal)
+        obj.put("sleepTimerRemainingMs", timerState.remainingMs)
         return obj.toString()
     }
 
