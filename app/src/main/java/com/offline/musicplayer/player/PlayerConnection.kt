@@ -48,7 +48,7 @@ class PlayerConnection(context: Context) {
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
     private var progressJob: Job? = null
-    private var pendingAction: ((MediaController) -> Unit)? = null
+    private val pendingActions = ArrayDeque<(MediaController) -> Unit>()
     private var hasExplicitPlayback = false
     private var hasAttemptedRestore = false
 
@@ -79,11 +79,18 @@ class PlayerConnection(context: Context) {
                     val mediaController = future.get()
                     controller = mediaController
                     mediaController.addListener(playerListener)
-                    val action = pendingAction
-                    pendingAction = null
-                    action?.invoke(mediaController)
+                    while (pendingActions.isNotEmpty()) {
+                        pendingActions.removeFirst().invoke(mediaController)
+                    }
                     syncFromPlayer(mediaController)
                     startProgressPolling()
+                }.onFailure { err ->
+                    android.util.Log.e(
+                        "PlayerConnection", "MediaController-Aufbau fehlgeschlagen", err
+                    )
+                    // Retry bei nächstem connect() erlauben, sonst wäre die App nach
+                    // einem einzigen transienten Fehler dauerhaft ohne Steuerung
+                    controllerFuture = null
                 }
             },
             ContextCompat.getMainExecutor(appContext)
@@ -94,7 +101,7 @@ class PlayerConnection(context: Context) {
         controller?.let { PlaybackStateStore.persistFromPlayer(appContext, it) }
         progressJob?.cancel()
         progressJob = null
-        pendingAction = null
+        pendingActions.clear()
         controller?.removeListener(playerListener)
         controller = null
         controllerFuture?.let { MediaController.releaseFuture(it) }
@@ -107,7 +114,7 @@ class PlayerConnection(context: Context) {
         if (current != null) {
             action(current)
         } else {
-            pendingAction = action
+            pendingActions.add(action)
             connect()
         }
     }
@@ -198,8 +205,8 @@ class PlayerConnection(context: Context) {
         val current = controller
         if (current != null) {
             action(current)
-        } else if (pendingAction == null) {
-            pendingAction = action
+        } else if (pendingActions.isEmpty()) {
+            pendingActions.add(action)
             connect()
         }
     }

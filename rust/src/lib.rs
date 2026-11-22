@@ -121,6 +121,9 @@ struct AppState {
     current_song_id: i64,
     repeat_mode: RepeatMode,
     playback_speed: f32,
+
+    scan_done: bool,
+    restore_attempted: bool,
 }
 
 impl AppState {
@@ -166,6 +169,8 @@ impl AppState {
             current_song_id: -1,
             repeat_mode: RepeatMode::Off,
             playback_speed: 1.0,
+            scan_done: false,
+            restore_attempted: false,
         }
     }
 
@@ -442,6 +447,13 @@ impl AppState {
         self.reload_db_data();
         self.rebuild_collections(ui);
         self.refresh_song_lists(ui);
+
+        // Persistierte Queue einmalig wiederherstellen (nach erstem Bibliotheks-Stand,
+        // egal ob aus Cache oder Scan; restoreQueueIfEmpty spielt nicht automatisch)
+        if !self.restore_attempted {
+            self.restore_attempted = true;
+            android_bridge::restore_queue(&self.all_songs);
+        }
     }
 
     fn load_cached_library(&mut self, ui: &AppWindow) {
@@ -471,6 +483,7 @@ impl AppState {
         let Some(rx) = &self.scan_rx else { return };
         if let Ok(songs) = rx.try_recv() {
             self.scan_rx = None;
+            self.scan_done = true;
             if let Some(path) = &self.cache_path {
                 if let Ok(json) = serde_json::to_string(&songs) {
                     let _ = std::fs::write(path, json);
@@ -960,10 +973,16 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
                     s.start_scan(&ui);
                 }
 
-                // 2. External ACTION_VIEW URI
-                if let Some(uri) = android_bridge::consume_pending_external_audio_uri() {
+                // 2. External ACTION_VIEW URI — erst verwerten, wenn die Bibliothek
+                //    bereit ist; ohne Treffer NACH Scan-Ende als Einzeldatei spielen
+                //    statt die URI still zu verwerfen
+                if let Some(uri) = android_bridge::peek_pending_external_audio_uri() {
                     if let Some(idx) = s.all_songs.iter().position(|x| x.content_uri == uri) {
                         android_bridge::play_queue(&s.all_songs, idx, 0);
+                        android_bridge::clear_pending_external_audio_uri();
+                    } else if s.scan_done {
+                        android_bridge::play_external_uri(&uri);
+                        android_bridge::clear_pending_external_audio_uri();
                     }
                 }
 

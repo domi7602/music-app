@@ -196,8 +196,7 @@ object AndroidBridge {
         }
     }
 
-    @JvmStatic
-    fun playQueueJson(context: Context, songsJson: String, startIndex: Int, startPosMs: Long) {
+    private fun parseSongsJson(songsJson: String): ArrayList<Song> {
         val arr = JSONArray(songsJson)
         val songs = ArrayList<Song>(arr.length())
         for (i in 0 until arr.length()) {
@@ -222,6 +221,12 @@ object AndroidBridge {
                 )
             )
         }
+        return songs
+    }
+
+    @JvmStatic
+    fun playQueueJson(context: Context, songsJson: String, startIndex: Int, startPosMs: Long) {
+        val songs = parseSongsJson(songsJson)
         mainHandler.post {
             val conn = playerConnection ?: PlayerConnection(context.applicationContext).also {
                 it.connect()
@@ -231,6 +236,20 @@ object AndroidBridge {
             if (startPosMs > 0) {
                 conn.seekTo(startPosMs)
             }
+        }
+    }
+
+    /** Persistierte Queue nach App-Neustart wiederherstellen (einmalig, ohne Auto-Play). */
+    @JvmStatic
+    fun restoreQueue(songsJson: String) {
+        val songs = parseSongsJson(songsJson)
+        val ctx = appContext ?: return
+        mainHandler.post {
+            val conn = playerConnection ?: PlayerConnection(ctx).also {
+                it.connect()
+                playerConnection = it
+            }
+            conn.restoreQueueIfEmpty(songs)
         }
     }
 
@@ -390,9 +409,24 @@ object AndroidBridge {
     }
 
     @JvmStatic
-    fun consumePendingExternalAudioUri(): String? {
-        val uri = pendingExternalAudioUri
+    fun peekPendingExternalAudioUri(): String? = pendingExternalAudioUri
+
+    @JvmStatic
+    fun clearPendingExternalAudioUri() {
         pendingExternalAudioUri = null
-        return uri
+    }
+
+    /** Fremd-URI ohne Bibliotheks-Treffer: als Einzeldatei spielen statt still verwerfen. */
+    @JvmStatic
+    fun playExternalUri(uri: String) {
+        val ctx = appContext ?: return
+        mainHandler.post {
+            val conn = playerConnection ?: PlayerConnection(ctx).also {
+                it.connect()
+                playerConnection = it
+            }
+            val name = Uri.parse(uri).lastPathSegment ?: "Externe Datei"
+            conn.playExternalUri(Uri.parse(uri), name)
+        }
     }
 }

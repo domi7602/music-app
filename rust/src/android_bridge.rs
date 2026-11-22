@@ -379,13 +379,29 @@ pub fn set_bass_boost(strength: i32) {
     });
 }
 
-pub fn consume_pending_external_audio_uri() -> Option<String> {
+// Persistierte Queue nach App-Neustart wiederherstellen (einmalig, kein Auto-Play)
+pub fn restore_queue(songs: &[Song]) {
+    let json = match serde_json::to_string(songs) {
+        Ok(j) => j,
+        Err(_) => return,
+    };
+    let _ = with_env(|env, ctx| {
+        let cls = find_bridge_class(env, ctx)?;
+        let jjson = env.new_string(&json)?;
+        env.call_static_method(cls, "restoreQueue", "(Ljava/lang/String;)V", &[JValue::Object(&jjson)])?;
+        Ok(())
+    });
+}
+
+// Externe ACTION_VIEW-URI nur LESEN (nicht konsumieren): Rust kann so warten, bis
+// die Bibliothek geladen ist, statt die URI still zu verwerfen.
+pub fn peek_pending_external_audio_uri() -> Option<String> {
     with_env(|env, ctx| {
         let cls = find_bridge_class(env, ctx)?;
         let res = env
             .call_static_method(
                 cls,
-                "consumePendingExternalAudioUri",
+                "peekPendingExternalAudioUri",
                 "()Ljava/lang/String;",
                 &[],
             )?
@@ -401,6 +417,20 @@ pub fn consume_pending_external_audio_uri() -> Option<String> {
         }
     })
     .flatten()
+}
+
+pub fn clear_pending_external_audio_uri() {
+    call_void_bridge("clearPendingExternalAudioUri");
+}
+
+// Fallback für URIs ohne Bibliotheks-Treffer (Dateimanager/Mail/Drive-Dateien)
+pub fn play_external_uri(uri: &str) {
+    let _ = with_env(|env, ctx| {
+        let cls = find_bridge_class(env, ctx)?;
+        let juri = env.new_string(uri)?;
+        env.call_static_method(cls, "playExternalUri", "(Ljava/lang/String;)V", &[JValue::Object(&juri)])?;
+        Ok(())
+    });
 }
 
 fn call_void_bridge(method: &str) {
