@@ -80,6 +80,8 @@ export global I18n {
     out property <string> eq-needs-song: language == 1
         ? "Start playing a song first to initialize the equalizer."
         : "Starte zuerst einen Song, um den Equalizer zu initialisieren.";
+    out property <string> eq-preset: "Preset";
+    out property <string> eq-custom: language == 1 ? "Custom" : "Eigene";
     // Settings
     out property <string> settings: language == 1 ? "Settings" : "Einstellungen";
     out property <string> accent-color: language == 1 ? "Accent color" : "Akzentfarbe";
@@ -516,6 +518,8 @@ export component AppWindow inherits Window {
     // 24 Bandpegel (0..1) aus dem Audio-Tee; Rust-Timer schiebt ein VecModel in-place
     in-out property <[VisualizerBand]> visualizer-bands: [];
     in-out property <[string]> eq-presets: [];
+    in-out property <int> eq-preset-count: 0;
+    in-out property <string> eq-preset-name: "";
     in-out property <int> eq-selected-preset: -1;
     in-out property <bool> bass-boost-available: false;
     in-out property <int> bass-boost-strength: 0;
@@ -1687,6 +1691,25 @@ export component AppWindow inherits Window {
                     wrap: word-wrap;
                 }
 
+                if eq-available: HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    // Preset-Durchlauf-Chip: tippen = nächstes Preset
+                    // (Bänder springen mit, Slate-Refresh via open-equalizer)
+                    ActionChip {
+                        label: root.eq-preset-name != ""
+                            ? (I18n.eq-preset + ": " + root.eq-preset-name)
+                            : I18n.eq-custom;
+                        active: root.eq-preset-name != "";
+                        clicked => {
+                            if (root.eq-preset-count > 0) {
+                                root.select-eq-preset(Math.mod(root.eq-selected-preset + 1, root.eq-preset-count));
+                                root.open-equalizer();
+                            }
+                        }
+                    }
+                }
+
                 if eq-available: ScrollView {
                     vertical-stretch: 1;
                     VerticalLayout {
@@ -1702,7 +1725,12 @@ export component AppWindow inherits Window {
                                 minimum: root.eq-min-mb;
                                 maximum: root.eq-max-mb;
                                 value: band.level-mb;
-                                released(val) => { root.set-eq-band(band.index, round(val)); }
+                                released(val) => {
+                                    root.set-eq-band(band.index, round(val));
+                                    // Nach manueller Band-Änderung den Preset-
+                                    // Status auffrischen (Name -> "Eigene")
+                                    root.open-equalizer();
+                                }
                             }
                         }
                         if bass-boost-available: VerticalLayout {

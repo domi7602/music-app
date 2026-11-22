@@ -349,6 +349,14 @@ pub fn set_eq_band(index: i32, level_mb: i32) {
     });
 }
 
+pub fn remove_current_queue_item() {
+    let _ = with_env(|env, ctx| {
+        let cls = find_bridge_class(env, ctx)?;
+        env.call_static_method(cls, "removeCurrentQueueItem", "()V", &[])?;
+        Ok(())
+    });
+}
+
 pub fn set_eq_preset(index: i32) {
     let _ = with_env(|env, ctx| {
         let cls = find_bridge_class(env, ctx)?;

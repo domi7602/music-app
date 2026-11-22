@@ -1008,6 +1008,17 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
                 ui.set_eq_max_mb(eq.max_band_level_mb);
                 ui.set_bass_boost_available(eq.bass_boost_available);
                 ui.set_bass_boost_strength(eq.bass_boost_strength);
+                ui.set_eq_presets(ModelRc::new(VecModel::from(
+                    eq.presets.iter().map(|p| SharedString::from(p.as_str())).collect::<Vec<_>>(),
+                )));
+                ui.set_eq_preset_count(eq.presets.len() as i32);
+                ui.set_eq_selected_preset(eq.selected_preset_index);
+                let preset_name = eq
+                    .presets
+                    .get(eq.selected_preset_index.max(0) as usize)
+                    .cloned()
+                    .unwrap_or_default();
+                ui.set_eq_preset_name(SharedString::from(preset_name));
                 let bands: Vec<EqBandItem> = eq
                     .bands
                     .into_iter()
@@ -1072,10 +1083,11 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
                 let Ok(mut s) = st.try_borrow_mut() else { return };
 
                 // 0. Native Delete: vom System-Dialog bestätigte Löschung —
-                // Queue weiter (Datei ist weg) + Bibliothek neu scannen
+                // toten Queue-Slot entfernen (Media3 rückt automatisch zum
+                // nächsten Item) + Bibliothek neu scannen
                 if android_bridge::peek_delete_result() {
                     android_bridge::clear_delete_result();
-                    android_bridge::play_next();
+                    android_bridge::remove_current_queue_item();
                     s.start_scan(&ui);
                 }
 

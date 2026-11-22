@@ -285,6 +285,11 @@ object AndroidBridge {
     }
 
     @JvmStatic
+    fun removeCurrentQueueItem() {
+        mainHandler.post { playerConnection?.removeCurrentQueueItem() }
+    }
+
+    @JvmStatic
     fun playPrevious() {
         mainHandler.post { playerConnection?.previous() }
     }

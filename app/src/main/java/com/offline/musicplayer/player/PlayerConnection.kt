@@ -234,6 +234,17 @@ class PlayerConnection(context: Context) {
         if (!player.isPlaying) player.play()
     }
 
+    /** Aktuelles Queue-Item entfernen (Media3 rückt automatisch zum Nächsten).
+     *  Wird nach einer bestätigten nativen Löschung gerufen, damit der tote
+     *  Slot nicht in der Queue liegen bleibt. */
+    fun removeCurrentQueueItem() {
+        val player = controller ?: return
+        val idx = player.currentMediaItemIndex
+        if (idx >= 0 && idx < player.mediaItemCount) {
+            player.removeMediaItems(idx, idx + 1)
+        }
+    }
+
     fun previous() {
         val player = controller ?: return
         if (player.currentPosition > 3000L || !player.hasPreviousMediaItem()) {
