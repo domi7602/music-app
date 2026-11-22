@@ -79,6 +79,10 @@ export struct EqBandItem {
     level-mb: int,
 }
 
+export struct VisualizerBand {
+    level: float,
+}
+
 component HeartIcon inherits Path {
     in property <bool> filled: false;
     in property <color> icon-color: Theme.text-5;
@@ -397,6 +401,8 @@ export component AppWindow inherits Window {
     in-out property <int> eq-min-mb: -1500;
     in-out property <int> eq-max-mb: 1500;
     in-out property <[EqBandItem]> eq-bands: [];
+    // 24 Bandpegel (0..1) aus dem Audio-Tee; Rust-Timer schiebt ein VecModel in-place
+    in-out property <[VisualizerBand]> visualizer-bands: [];
     in-out property <[string]> eq-presets: [];
     in-out property <int> eq-selected-preset: -1;
     in-out property <bool> bass-boost-available: false;
@@ -985,15 +991,29 @@ export component AppWindow inherits Window {
                 width: parent.width - 96px;
                 height: parent.height;
 
-                // Swipe-Geste: horizontal wischen = next/prev Track.
-                // Feuert einmal pro 80px, Re-Anchoring erlaubt Chained-Swipes
-                // in einem Drag; ab 24px Bewegung gilt es als Wisch (kein Klick).
+                // Swipe-Geste: horizontal wischen = next/prev Track (Feuert
+                // einmal pro 80px, Re-Anchoring erlaubt Chained-Swipes);
+                // vertikal nach OBEN wischen = Overlay maximieren.
+                // Achsen-Lock beim ersten Überschreiten; ab 24px gilt es als
+                // Wisch (kein Klick).
                 property <length> anchor-x: -1px;
+                property <length> anchor-y: 0px;
+                property <int> axis: 0;
                 property <bool> swiping: false;
                 moved => {
                     if (anchor-x < 0px) {
                         anchor-x = self.mouse-x;
-                    } else if (self.mouse-x < anchor-x - 24px || self.mouse-x > anchor-x + 24px) {
+                        anchor-y = self.mouse-y;
+                        return;
+                    }
+                    if (axis == 0) {
+                        if (self.mouse-x < anchor-x - 24px || self.mouse-x > anchor-x + 24px) {
+                            axis = 1;
+                        } else if (self.mouse-y < anchor-y - 24px) {
+                            axis = 2;
+                        }
+                    }
+                    if (axis == 1 && (self.mouse-x < anchor-x - 24px || self.mouse-x > anchor-x + 24px)) {
                         swiping = true;
                         if (self.mouse-x < anchor-x - 80px) {
                             anchor-x = self.mouse-x;
@@ -1003,10 +1023,18 @@ export component AppWindow inherits Window {
                             root.play-previous();
                         }
                     }
+                    if (axis == 2 && !swiping) {
+                        if (self.mouse-y < anchor-y - 60px) {
+                            swiping = true;
+                            root.show-now-playing = true;
+                        }
+                    }
                 }
                 pointer-event(e) => {
                     if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
                         anchor-x = -1px;
+                        anchor-y = 0px;
+                        axis = 0;
                         swiping = false;
                     }
                 }
@@ -1084,7 +1112,52 @@ export component AppWindow inherits Window {
             }
         ]
 
-        TouchArea {} // block clicks behind
+        // Gestenfläche (liegt hinter dem Inhalt): horizontales Wischen =
+        // Trackwechsel mit Chained-Swipes, vertikal nach unten = minimieren.
+        // Achsen-Lock beim ersten Überschreiten der 24px-Schwelle.
+        TouchArea {
+            property <length> anchor-x: -1px;
+            property <length> anchor-y: 0px;
+            property <int> axis: 0;
+            property <bool> fired: false;
+            moved => {
+                if (anchor-x < 0px) {
+                    anchor-x = self.mouse-x;
+                    anchor-y = self.mouse-y;
+                    return;
+                }
+                if (axis == 0) {
+                    if (self.mouse-x < anchor-x - 24px || self.mouse-x > anchor-x + 24px) {
+                        axis = 1;
+                    } else if (self.mouse-y > anchor-y + 24px) {
+                        axis = 2;
+                    }
+                }
+                if (axis == 1) {
+                    if (self.mouse-x < anchor-x - 80px) {
+                        anchor-x = self.mouse-x;
+                        root.play-next();
+                    } else if (self.mouse-x > anchor-x + 80px) {
+                        anchor-x = self.mouse-x;
+                        root.play-previous();
+                    }
+                }
+                if (axis == 2 && !fired) {
+                    if (self.mouse-y > anchor-y + 90px) {
+                        fired = true;
+                        root.show-now-playing = false;
+                    }
+                }
+            }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                    anchor-x = -1px;
+                    anchor-y = 0px;
+                    axis = 0;
+                    fired = false;
+                }
+            }
+        }
 
         VerticalLayout {
             padding-top: 40px;
@@ -1152,6 +1225,23 @@ export component AppWindow inherits Window {
                     font-size: 14px;
                     horizontal-alignment: center;
                     overflow: elide;
+                }
+            }
+
+            // Spectrum — 24 Bänder aus dem Audio-Tee. Kein Layout: absolute
+            // Positionierung, damit x/y/height frei bleiben; animate height
+            // glättet die 30-Hz-Daten zu flüssigen Balken (y folgt dem Frame).
+            Rectangle {
+                height: 44px;
+                clip: true;
+                for band[i] in root.visualizer-bands: Rectangle {
+                    width: (parent.width - 23 * 3px) / 24;
+                    x: i * (self.width + 3px);
+                    border-radius: 2px;
+                    background: Theme.accent;
+                    height: max(4px, band.level * parent.height);
+                    y: parent.height - self.height;
+                    animate height { duration: 90ms; easing: ease-out; }
                 }
             }
 

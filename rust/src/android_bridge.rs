@@ -1,5 +1,5 @@
 use crate::models::{EqualizerState, PlaybackSnapshot, Song};
-use jni::objects::{JByteArray, JClass, JObject, JString, JValue};
+use jni::objects::{JByteArray, JClass, JFloatArray, JObject, JString, JValue};
 use jni::{JNIEnv, JavaVM};
 use log::error;
 use std::path::PathBuf;
@@ -425,4 +425,22 @@ fn call_void_bridge(method: &str) {
         env.call_static_method(cls, method, "()V", &[])?;
         Ok(())
     });
+}
+
+/// 24 Bandpegel (0..1) aus dem Visualizer-Tee im PlaybackService.
+/// Wird vom 33-ms-Timer gepullt, solange das Overlay offen ist und Musik läuft.
+pub fn get_visualizer_bands() -> Option<[f32; 24]> {
+    with_env(|env, ctx| {
+        let cls = find_bridge_class(env, ctx)?;
+        let res = env
+            .call_static_method(cls, "getVisualizerBands", "()[F", &[])?
+            .l()?;
+        if res.is_null() {
+            return Ok([0f32; 24]);
+        }
+        let arr = JFloatArray::from(res);
+        let mut bands = [0f32; 24];
+        env.get_float_array_region(arr, 0, &mut bands)?;
+        Ok(bands)
+    })
 }

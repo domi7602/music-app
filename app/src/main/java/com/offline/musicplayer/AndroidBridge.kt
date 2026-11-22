@@ -409,4 +409,19 @@ object AndroidBridge {
             conn.playExternalUri(Uri.parse(uri), name)
         }
     }
+
+    // Visualizer: 24 Bandpegel (0..1) aus dem Audio-Tee im PlaybackService.
+    // Wird vom Rust-Timer (~30 Hz) gepullt, solange das Overlay offen ist und Musik läuft.
+    @JvmStatic
+    fun getVisualizerBands(): FloatArray {
+        val snap = com.offline.musicplayer.player.VisualizerData.snapshot()
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastVizGetLog > 1000L) {
+            lastVizGetLog = now
+            android.util.Log.d("VizGet", "bands max=${"%.2f".format(snap.max())}")
+        }
+        return snap
+    }
+
+    private var lastVizGetLog = 0L
 }

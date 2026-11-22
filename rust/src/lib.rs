@@ -100,6 +100,7 @@ struct AppState {
     fav_model: Rc<VecModel<SongItem>>,
     detail_model: Rc<VecModel<SongItem>>,
     album_model: Rc<VecModel<AlbumItem>>,
+    viz_model: Rc<VecModel<VisualizerBand>>,
 
     art_cache: HashMap<i64, SharedPixelBuffer<Rgba8Pixel>>,
     art_order: VecDeque<i64>,
@@ -154,6 +155,9 @@ impl AppState {
             fav_model: Rc::new(VecModel::default()),
             detail_model: Rc::new(VecModel::default()),
             album_model: Rc::new(VecModel::default()),
+            viz_model: Rc::new(VecModel::from(
+                (0..24).map(|_| VisualizerBand { level: 0.0 }).collect::<Vec<_>>(),
+            )),
             art_cache: HashMap::new(),
             art_order: VecDeque::new(),
             art_missing: HashSet::new(),
@@ -538,6 +542,7 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
         ui.set_favorite_songs(ModelRc::from(s.fav_model.clone()));
         ui.set_detail_songs(ModelRc::from(s.detail_model.clone()));
         ui.set_albums(ModelRc::from(s.album_model.clone()));
+        ui.set_visualizer_bands(ModelRc::from(s.viz_model.clone()));
     }
     let has_perm = android_bridge::has_audio_permission();
     ui.set_has_permission(has_perm);
@@ -1073,6 +1078,41 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
                                 s.push_job(song.id, BIG_ART_PX, true);
                             }
                         }
+                    }
+                }
+            },
+        );
+    }
+
+    // Visualizer: 33-ms-Timer schiebt die 24 Bandpegel in-place in das
+    // VecModel (set_row_data), damit die Slint-seitigen animate-Heights
+    // weiterticken statt neu zu starten. JNI wird nur gepullt, wenn das
+    // Overlay offen UND Wiedergabe läuft; sonst fallen die Balken sanft
+    // gegen 0 (Decay, kein JNI, kein Akkuverbrauch).
+    let viz_timer = slint::Timer::default();
+    {
+        let ui_weak = ui.as_weak();
+        let st = Rc::clone(&state);
+        viz_timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(33),
+            move || {
+                let Some(ui) = ui_weak.upgrade() else { return };
+                let Ok(s) = st.try_borrow() else { return };
+                let model = s.viz_model.clone();
+                drop(s);
+                if ui.get_show_now_playing() && ui.get_is_playing() {
+                    if let Some(bands) = android_bridge::get_visualizer_bands() {
+                        for (i, lvl) in bands.iter().enumerate() {
+                            model.set_row_data(i, VisualizerBand { level: *lvl });
+                        }
+                    }
+                } else {
+                    for i in 0..24 {
+                        let next = VisualizerBand {
+                            level: model.row_data(i).map(|b| b.level * 0.80).unwrap_or(0.0),
+                        };
+                        model.set_row_data(i, next);
                     }
                 }
             },
