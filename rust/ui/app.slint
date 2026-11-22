@@ -93,6 +93,12 @@ export global I18n {
     out property <string> delete-body-suffix: language == 1
         ? " will be deleted from your device."
         : " wird von deinem Gerät gelöscht.";
+    // Playlist-Löschung (Bestätigungs-Dialog, analog Track-Entfernung)
+    out property <string> delete-playlist: language == 1 ? "Delete" : "Löschen";
+    out property <string> delete-playlist-title: language == 1 ? "Delete playlist?" : "Playlist löschen?";
+    out property <string> delete-playlist-body-suffix: language == 1
+        ? " will be deleted."
+        : " wird gelöscht.";
 }
 
 export struct SongItem {
@@ -477,6 +483,12 @@ export component AppWindow inherits Window {
     in-out property <bool> show-settings: false;
     in-out property <int> accent-index: 0;
     in-out property <bool> show-delete-confirm: false;
+    // Bestätigungs-Dialog Playlist-Löschung: Der Papierkorb auf einer
+    // Playlist-Karte setzt nur diesen Pendenzustand; gelöscht wird
+    // ausschließlich nach Bestätigung im Dialog.
+    in-out property <int> pending-delete-playlist-id: -1;
+    in-out property <string> pending-delete-playlist-name: "";
+    in-out property <bool> show-delete-playlist-confirm: false;
     in-out property <bool> show-queue: false;
     in-out property <[QueueItem]> queue-items: [];
     in-out property <bool> favorites-only: false;
@@ -1010,7 +1022,13 @@ export component AppWindow inherits Window {
                                         y: (parent.height - self.height) / 2;
                                     }
                                     TouchArea {
-                                        clicked => { root.delete-playlist(pl.id); }
+                                        clicked => {
+                                            // Nicht sofort löschen — nur Pendenzustand
+                                            // setzen, der Dialog schaltet frei.
+                                            root.pending-delete-playlist-id = pl.id;
+                                            root.pending-delete-playlist-name = pl.name;
+                                            root.show-delete-playlist-confirm = true;
+                                        }
                                     }
                                 }
                             }
@@ -1746,12 +1764,13 @@ export component AppWindow inherits Window {
                                 minimum: root.eq-min-mb;
                                 maximum: root.eq-max-mb;
                                 value: band.level-mb;
-                                released(val) => {
-                                    root.set-eq-band(band.index, round(val));
-                                    // Nach manueller Band-Änderung den Preset-
-                                    // Status auffrischen (Name -> "Eigene")
-                                    root.open-equalizer();
-                                }
+                                // Kein open-equalizer() hier: Kotlin mutiert async
+                                // (mainHandler.post), ein synchroner Refresh läse
+                                // ALTE Werte zurück und würde das Band-Modell
+                                // überschreiben. Rust setzt die Zeile optimistisch
+                                // in-place und zieht den autoritativen Zustand
+                                // verzögert nach (EQ-Healing im Sync-Timer).
+                                released(val) => { root.set-eq-band(band.index, round(val)); }
                             }
                         }
                         if bass-boost-available: VerticalLayout {
@@ -2073,6 +2092,89 @@ export component AppWindow inherits Window {
                         clicked => {
                             root.show-delete-confirm = false;
                             root.delete-current-track();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // PLAYLIST DELETE CONFIRM MODAL — der Papierkorb auf einer Playlist-Karte
+    // löscht nicht mehr sofort; dieser Dialog schaltet den eigentlichen
+    // Löschvorgang erst nach expliziter Bestätigung frei.
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.scrim;
+        opacity: modal-alpha;
+        visible: modal-alpha > 0;
+
+        property <float> modal-alpha: 0;
+        property <length> card-lift: 24px;
+
+        states [
+            pl-del-open when root.show-delete-playlist-confirm: {
+                modal-alpha: 1;
+                card-lift: 0px;
+                in {
+                    animate modal-alpha { duration: 160ms; easing: ease-out; }
+                    animate card-lift { duration: 200ms; easing: ease-out; }
+                }
+            }
+            pl-del-closed when !root.show-delete-playlist-confirm: {
+                modal-alpha: 0;
+                card-lift: 24px;
+                in {
+                    animate modal-alpha { duration: 140ms; easing: ease-in; }
+                    animate card-lift { duration: 140ms; easing: ease-in; }
+                }
+            }
+        ]
+
+        TouchArea { clicked => { root.show-delete-playlist-confirm = false; } }
+
+        Rectangle {
+            width: min(340px, parent.width - 32px);
+            height: 240px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2 + card-lift;
+            border-radius: 16px;
+            background: Theme.surface-2;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+
+                Text {
+                    text: I18n.delete-playlist-title;
+                    color: Theme.text-1;
+                    font-size: 17px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: "'" + root.pending-delete-playlist-name + "'" + I18n.delete-playlist-body-suffix;
+                    color: Theme.text-3;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: end;
+                    ActionChip {
+                        label: I18n.cancel;
+                        clicked => { root.show-delete-playlist-confirm = false; }
+                    }
+                    ActionChip {
+                        label: I18n.delete-playlist;
+                        destructive: true;
+                        active: true;
+                        clicked => {
+                            root.show-delete-playlist-confirm = false;
+                            root.delete-playlist(root.pending-delete-playlist-id);
                         }
                     }
                 }

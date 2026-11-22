@@ -29,6 +29,10 @@ const LIST_ART_PX: i32 = 128;
 const BIG_ART_PX: i32 = 600;
 const CACHE_CAP: usize = 400;
 const QUEUE_CAP: usize = 40;
+/// Verzögerter autoritativer EQ-Refresh nach Mutationen: Kotlin schreibt
+/// async über den Main-Handler, deshalb erst nach Ablauf dieser Frist
+/// zurücklesen (optimistische UI-Werte überbrücken die Lücke).
+const EQ_REFRESH_DELAY: Duration = Duration::from_millis(400);
 
 struct ArtJob {
     song_id: i64,
@@ -154,6 +158,19 @@ struct AppState {
 
     scan_done: bool,
     restore_attempted: bool,
+
+    // Equalizer: dauerhaftes Band-Model, beim UI-Setup EINMAL an die
+    // Property gebunden und danach nur noch in-place aktualisiert
+    // (set_row_data) — kein ModelRc-Austausch, sonst starten die Slider-
+    // Animationen neu. eq_refresh_at = Frist für den verzögerten
+    // autoritativen Refresh nach EQ-Mutationen (Kotlin mutiert async via
+    // mainHandler.post, ein synchrones Zurücklesen sähe stale Werte).
+    eq_bands_model: Rc<VecModel<EqBandItem>>,
+    eq_refresh_at: Option<Instant>,
+
+    // Back-Taste: Kotlin zählt nur (dispatchKeyEvent konsumiert den Key),
+    // der 60-ms-Poll vergleicht hiermit den Zählerstand.
+    back_seq: i32,
 }
 
 impl AppState {
@@ -209,6 +226,9 @@ impl AppState {
             toggle_hold_until: None,
             scan_done: false,
             restore_attempted: false,
+            eq_bands_model: Rc::new(VecModel::default()),
+            eq_refresh_at: None,
+            back_seq: 0,
         }
     }
 
@@ -550,6 +570,65 @@ impl AppState {
             ui.set_is_scanning(false);
         }
     }
+
+    // ---------- Equalizer (IN-PLACE-Refresh statt ModelRc-Austausch) ----------
+
+    /// Autoritativen EQ-Zustand aus Kotlin ziehen und in die UI schreiben.
+    /// eq_bands wird bewusst NIE durch ein neues ModelRc ersetzt: Bei
+    /// gleicher Zeilenzahl werden die Zeilen per set_row_data in-place
+    /// aktualisiert, damit laufende Slider-Animationen weiterlaufen statt
+    /// neu zu starten. Nur bei abweichender Zeilenzahl (erstmaliger Aufbau,
+    /// anderer EQ) greift der einmalige set_vec-Fallback.
+    fn refresh_eq(&self, ui: &AppWindow) {
+        let eq = android_bridge::get_equalizer_state();
+        ui.set_eq_available(eq.available);
+        ui.set_eq_enabled(eq.enabled);
+        ui.set_eq_min_mb(eq.min_band_level_mb);
+        ui.set_eq_max_mb(eq.max_band_level_mb);
+        ui.set_bass_boost_available(eq.bass_boost_available);
+        ui.set_bass_boost_strength(eq.bass_boost_strength);
+        ui.set_eq_presets(ModelRc::new(VecModel::from(
+            eq.presets.iter().map(|p| SharedString::from(p.as_str())).collect::<Vec<_>>(),
+        )));
+        ui.set_eq_preset_count(eq.presets.len() as i32);
+        ui.set_eq_selected_preset(eq.selected_preset_index);
+        // Preset-Name nur für einen gültigen Index; -1 = "Eigene"/Custom.
+        // Bleibt der Name leer, zeigt der Chip seinen I18n.eq-custom-Fallback
+        // — der Label-String lebt ausschließlich in der Slint-I18n-Global.
+        let preset_name = if eq.selected_preset_index >= 0 {
+            eq.presets
+                .get(eq.selected_preset_index as usize)
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        ui.set_eq_preset_name(SharedString::from(preset_name));
+        let bands: Vec<EqBandItem> = eq
+            .bands
+            .into_iter()
+            .map(|b| {
+                let label = if b.center_freq_hz >= 1000 {
+                    format!("{} kHz", b.center_freq_hz / 1000)
+                } else {
+                    format!("{} Hz", b.center_freq_hz)
+                };
+                EqBandItem {
+                    index: b.index,
+                    freq_label: SharedString::from(label),
+                    level_mb: b.level_mb,
+                }
+            })
+            .collect();
+        let model = &self.eq_bands_model;
+        if model.row_count() == bands.len() {
+            for (i, item) in bands.into_iter().enumerate() {
+                model.set_row_data(i, item);
+            }
+        } else {
+            model.set_vec(bands);
+        }
+    }
 }
 
 #[no_mangle]
@@ -586,6 +665,10 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
         ui.set_albums(ModelRc::from(s.album_model.clone()));
         ui.set_visualizer_bands(ModelRc::from(s.viz_model.clone()));
         ui.set_queue_items(ModelRc::from(s.queue_model.clone()));
+        // EQ-Bänder hängen von Anfang an am dauerhaften AppState-Model;
+        // alle späteren Updates laufen in-place (set_row_data/set_vec),
+        // die Property wird nie wieder durch ein neues ModelRc ersetzt.
+        ui.set_eq_bands(ModelRc::from(s.eq_bands_model.clone()));
     }
 
     // Einstellungen aus der DB laden: Akzentfarbe + Sprache. Die Slint-Globals
@@ -1063,53 +1146,81 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
         });
     }
 
-    // Equalizer
+    // Equalizer: Der Refresh läuft zentral über AppState::refresh_eq —
+    // er liest den Kotlin-Zustand und schreibt die Bänder IN-PLACE in das
+    // beim UI-Setup gebundene Model (kein ModelRc-Austausch, damit laufende
+    // Slider-Animationen nicht neu starten).
     {
         let ui_weak = ui.as_weak();
+        let st = Rc::clone(&state);
         ui.on_open_equalizer(move || {
-            if let Some(ui) = ui_weak.upgrade() {
-                let eq = android_bridge::get_equalizer_state();
-                ui.set_eq_available(eq.available);
-                ui.set_eq_enabled(eq.enabled);
-                ui.set_eq_min_mb(eq.min_band_level_mb);
-                ui.set_eq_max_mb(eq.max_band_level_mb);
-                ui.set_bass_boost_available(eq.bass_boost_available);
-                ui.set_bass_boost_strength(eq.bass_boost_strength);
-                ui.set_eq_presets(ModelRc::new(VecModel::from(
-                    eq.presets.iter().map(|p| SharedString::from(p.as_str())).collect::<Vec<_>>(),
-                )));
-                ui.set_eq_preset_count(eq.presets.len() as i32);
-                ui.set_eq_selected_preset(eq.selected_preset_index);
-                let preset_name = eq
-                    .presets
-                    .get(eq.selected_preset_index.max(0) as usize)
-                    .cloned()
-                    .unwrap_or_default();
-                ui.set_eq_preset_name(SharedString::from(preset_name));
-                let bands: Vec<EqBandItem> = eq
-                    .bands
-                    .into_iter()
-                    .map(|b| {
-                        let label = if b.center_freq_hz >= 1000 {
-                            format!("{} kHz", b.center_freq_hz / 1000)
-                        } else {
-                            format!("{} Hz", b.center_freq_hz)
-                        };
-                        EqBandItem {
-                            index: b.index,
-                            freq_label: SharedString::from(label),
-                            level_mb: b.level_mb,
-                        }
-                    })
-                    .collect();
-                ui.set_eq_bands(ModelRc::new(VecModel::from(bands)));
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if let Ok(s) = st.try_borrow() {
+                s.refresh_eq(&ui);
             }
         });
     }
-    ui.on_set_eq_enabled(|en| android_bridge::set_eq_enabled(en));
-    ui.on_set_eq_band(|idx, mb| android_bridge::set_eq_band(idx, mb));
-    ui.on_select_eq_preset(|idx| android_bridge::set_eq_preset(idx));
-    ui.on_set_bass_boost(|strength| android_bridge::set_bass_boost(strength));
+    // EQ-Mutationen laufen in Kotlin async über den Main-Handler. Deshalb
+    // wird eq_refresh_at als Healing-Frist gesetzt (vor dem Bridge-Call) —
+    // der 250-ms-Sync-Timer zieht danach einmalig autoritativ nach
+    // (Schritt 1.5), statt wie früher stale Werte synchron zurückzulesen.
+    {
+        let st = Rc::clone(&state);
+        ui.on_set_eq_enabled(move |en| {
+            if let Ok(mut s) = st.try_borrow_mut() {
+                s.eq_refresh_at = Some(Instant::now() + EQ_REFRESH_DELAY);
+            }
+            android_bridge::set_eq_enabled(en);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let st = Rc::clone(&state);
+        ui.on_set_eq_band(move |idx, mb| {
+            android_bridge::set_eq_band(idx, mb);
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let Ok(mut s) = st.try_borrow_mut() else { return };
+            // Optimistisch: Band-Zeile sofort in-place auf den neuen Pegel
+            // heben (freq_label der bestehenden Zeile bleibt unverändert) —
+            // der Slider springt so nicht auf den alten Kotlin-Wert zurück.
+            let row = idx.max(0) as usize;
+            if let Some(band) = s.eq_bands_model.row_data(row) {
+                s.eq_bands_model.set_row_data(
+                    row,
+                    EqBandItem {
+                        index: band.index,
+                        freq_label: band.freq_label,
+                        level_mb: mb,
+                    },
+                );
+            }
+            // Preset-Chip: Eine manuelle Band-Änderung hebt die Preset-Wahl
+            // auf. preset_name leeren — der Chip zeigt darüber seinen
+            // I18n.eq-custom-Fallback ("Eigene"/"Custom"), der Label-String
+            // lebt nur in der Slint-I18n-Global (keine Duplikation in Rust).
+            ui.set_eq_selected_preset(-1);
+            ui.set_eq_preset_name(SharedString::from(""));
+            s.eq_refresh_at = Some(Instant::now() + EQ_REFRESH_DELAY);
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        ui.on_select_eq_preset(move |idx| {
+            if let Ok(mut s) = st.try_borrow_mut() {
+                s.eq_refresh_at = Some(Instant::now() + EQ_REFRESH_DELAY);
+            }
+            android_bridge::set_eq_preset(idx);
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        ui.on_set_bass_boost(move |strength| {
+            if let Ok(mut s) = st.try_borrow_mut() {
+                s.eq_refresh_at = Some(Instant::now() + EQ_REFRESH_DELAY);
+            }
+            android_bridge::set_bass_boost(strength);
+        });
+    }
 
     // Hintergrund-Poll: Scan-Ergebnis & geladene Cover (billig: nur try_recv)
     let poll_timer = slint::Timer::default();
@@ -1122,6 +1233,14 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
             move || {
                 let Some(ui) = ui_weak.upgrade() else { return };
                 let Ok(mut s) = st.try_borrow_mut() else { return };
+                // Back-Taste: Kotlin konsumiert den Key nur und zählt — hier
+                // entscheidet die UI-Kette, was "zurück" gerade bedeutet
+                // (oberstes Modal/Detail schließen, unterste Ebene beendet).
+                let seq = android_bridge::get_back_request_seq();
+                if seq != s.back_seq {
+                    s.back_seq = seq;
+                    handle_back(&ui, &mut s);
+                }
                 s.poll_scan(&ui);
                 let mut results = Vec::new();
                 while results.len() < 12 {
@@ -1171,6 +1290,18 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
                     ui.set_has_permission(true);
                     s.load_cached_library(&ui);
                     s.start_scan(&ui);
+                }
+
+                // 1.5 EQ-Healing: Nach einer EQ-Mutation (Band/Preset/Enable/
+                // Bass, siehe Callbacks oben) einmalig autoritativ nachziehen.
+                // Kotlin mutiert async über den Main-Handler — eine abgelaufene
+                // Frist heißt: der Slate ist eingespielt, refresh_eq liest jetzt
+                // gesetzte Werte und schreibt die Bänder in-place ins Model.
+                if let Some(at) = s.eq_refresh_at {
+                    if at <= Instant::now() {
+                        s.eq_refresh_at = None;
+                        s.refresh_eq(&ui);
+                    }
                 }
 
                 // 2. External ACTION_VIEW URI — erst verwerten, wenn die Bibliothek
@@ -1297,6 +1428,37 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
     }
 
     let _ = ui.run();
+}
+
+/// Back-Taste: oberste Ebene schließen, erst die unterste beendet die App.
+/// Vorher beendete KEYCODE_BACK aus einem offenen Modal heraus die GESAMTE
+/// Activity — jetzt fährt diese Kette Schicht für Schicht ab.
+fn handle_back(ui: &AppWindow, s: &mut AppState) {
+    if ui.get_show_delete_confirm() {
+        ui.set_show_delete_confirm(false);
+    } else if ui.get_show_delete_playlist_confirm() {
+        ui.set_show_delete_playlist_confirm(false);
+    } else if ui.get_show_playlist_picker() {
+        ui.set_show_playlist_picker(false);
+        s.picker_song_id = None;
+    } else if ui.get_show_queue() {
+        ui.set_show_queue(false);
+    } else if ui.get_show_equalizer() {
+        ui.set_show_equalizer(false);
+    } else if ui.get_show_sleep_timer() {
+        ui.set_show_sleep_timer(false);
+    } else if ui.get_show_settings() {
+        ui.set_show_settings(false);
+    } else if ui.get_show_now_playing() {
+        ui.set_show_now_playing(false);
+    } else if s.detail_mode != 0 {
+        s.detail_mode = 0;
+        s.current_playlist_id = None;
+        ui.set_detail_mode(0);
+    } else {
+        // Nichts offen: App beenden, wie es Android von Back erwartet.
+        android_bridge::finish_activity();
+    }
 }
 
 /// Vorkompiliertes Skia (skia-bindings) referenziert `std::__ndk1::__hash_memory`, das in der
