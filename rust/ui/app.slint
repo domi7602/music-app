@@ -1,5 +1,38 @@
 import { LineEdit, ListView, ScrollView, Slider, Switch } from "std-widgets.slint";
 
+// Zentrales Theme — alle Farben als Rollen-Tokens. in-out, damit eine
+// kommende Settings-Seite Akzent/Theme zur Laufzeit schalten kann.
+export global Theme {
+    // Flächen
+    in-out property <color> bg: #0E1015;          // Fenster, Header, Overlay
+    in-out property <color> bar: #12151D;         // Tab-Leiste
+    in-out property <color> surface: #161922;     // Listenkarten
+    in-out property <color> surface-2: #181C28;  // Modalkarten, Pressed-Fläche
+    in-out property <color> surface-3: #222634;   // Chips inaktiv, Picker-Zeilen
+    in-out property <color> current: #23273D;     // aktueller Song (Zeile)
+    in-out property <color> mini: #1A1E2B;        // Mini-Player
+    in-out property <color> placeholder: #252A3B;// Cover-Platzhalter
+    // Linien
+    in-out property <color> border: #2E3446;
+    in-out property <color> border-mini: #2A3045;
+    // Akzent
+    in-out property <color> accent: #6C63FF;      // Flächen (Play-Button, Chips aktiv)
+    in-out property <color> accent-2: #8B7BFF;    // Text/Border auf dunklen Flächen
+    in-out property <color> accent-3: #A89DFF;    // aktueller Titel
+    in-out property <color> on-accent: #FFFFFF;   // Text/Icons auf Akzent
+    // Text-Hierarchie
+    in-out property <color> text-1: #F4F6FC;      // Headlines
+    in-out property <color> text-2: #C5CBE0;      // primärer Fließtext
+    in-out property <color> text-3: #939BB5;      // sekundär
+    in-out property <color> text-4: #8E96B0;      // Metadaten
+    in-out property <color> text-5: #7E87A3;     // inaktive Labels/Icons
+    in-out property <color> text-dim: #6D7590;    // schwächste Ebene
+    // Spezial
+    in-out property <color> heart: #FF5E7E;      // Favorit gefüllt
+    in-out property <color> danger: #FF7B7B;     // Entfernen/Destruktives
+    in-out property <color> scrim: #000000AA;     // Modal-Backdrop
+}
+
 export struct SongItem {
     id: int,
     title: string,
@@ -48,7 +81,7 @@ export struct EqBandItem {
 
 component HeartIcon inherits Path {
     in property <bool> filled: false;
-    in property <color> icon-color: #7E87A3;
+    in property <color> icon-color: Theme.text-5;
     width: 18px;
     height: 18px;
     viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
@@ -59,7 +92,7 @@ component HeartIcon inherits Path {
 }
 
 component PlayIcon inherits Path {
-    in property <color> icon-color: #FFFFFF;
+    in property <color> icon-color: Theme.on-accent;
     width: 16px;
     height: 16px;
     viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
@@ -68,7 +101,7 @@ component PlayIcon inherits Path {
 }
 
 component PauseIcon inherits Path {
-    in property <color> icon-color: #FFFFFF;
+    in property <color> icon-color: Theme.on-accent;
     width: 16px;
     height: 16px;
     viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
@@ -77,7 +110,7 @@ component PauseIcon inherits Path {
 }
 
 component NextIcon inherits Path {
-    in property <color> icon-color: #C5CBE0;
+    in property <color> icon-color: Theme.text-2;
     width: 16px;
     height: 16px;
     viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
@@ -86,7 +119,7 @@ component NextIcon inherits Path {
 }
 
 component PrevIcon inherits Path {
-    in property <color> icon-color: #C5CBE0;
+    in property <color> icon-color: Theme.text-2;
     width: 16px;
     height: 16px;
     viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
@@ -95,7 +128,7 @@ component PrevIcon inherits Path {
 }
 
 component NoteIcon inherits Path {
-    in property <color> icon-color: #7E87A3;
+    in property <color> icon-color: Theme.text-5;
     width: 22px;
     height: 22px;
     viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
@@ -104,7 +137,7 @@ component NoteIcon inherits Path {
 }
 
 component DiscIcon inherits Path {
-    in property <color> icon-color: #7E87A3;
+    in property <color> icon-color: Theme.text-5;
     width: 22px;
     height: 22px;
     viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
@@ -113,7 +146,7 @@ component DiscIcon inherits Path {
 }
 
 component FolderIcon inherits Path {
-    in property <color> icon-color: #8B7BFF;
+    in property <color> icon-color: Theme.accent-2;
     width: 18px;
     height: 18px;
     viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
@@ -122,7 +155,7 @@ component FolderIcon inherits Path {
 }
 
 component TrashIcon inherits Path {
-    in property <color> icon-color: #939BB5;
+    in property <color> icon-color: Theme.text-3;
     width: 16px;
     height: 16px;
     viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
@@ -131,7 +164,7 @@ component TrashIcon inherits Path {
 }
 
 component RefreshIcon inherits Path {
-    in property <color> icon-color: #C5CBE0;
+    in property <color> icon-color: Theme.text-2;
     width: 16px;
     height: 16px;
     viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
@@ -140,7 +173,7 @@ component RefreshIcon inherits Path {
 }
 
 component TimerIcon inherits Path {
-    in property <color> icon-color: #C5CBE0;
+    in property <color> icon-color: Theme.text-2;
     width: 15px;
     height: 15px;
     viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
@@ -156,9 +189,10 @@ component ActionChip inherits Rectangle {
     height: 34px;
     min-width: 64px;
     border-radius: 17px;
-    background: active ? #6C63FF : #222634;
+    // Pressed-Feedback: Fläche hellt sich auf, Border zieht nach
+    background: active ? Theme.accent : (ta.pressed ? Theme.surface-2 : Theme.surface-3);
     border-width: 1px;
-    border-color: active ? #8B7BFF : #2E3446;
+    border-color: active ? Theme.accent-2 : (ta.pressed ? Theme.text-5 : Theme.border);
 
     HorizontalLayout {
         padding-left: 12px;
@@ -166,14 +200,14 @@ component ActionChip inherits Rectangle {
         alignment: center;
         Text {
             text: root.label;
-            color: active ? #FFFFFF : #C5CBE0;
+            color: active ? Theme.on-accent : Theme.text-2;
             font-size: 12px;
             font-weight: 600;
             vertical-alignment: center;
         }
     }
 
-    TouchArea {
+    ta := TouchArea {
         clicked => { root.clicked(); }
     }
 }
@@ -194,9 +228,9 @@ component SongRow inherits Rectangle {
 
     height: 68px;
     border-radius: 12px;
-    background: is-current ? #23273D : #161922;
+    background: is-current ? Theme.current : (ta.pressed ? Theme.surface-2 : Theme.surface);
     border-width: is-current ? 1px : 0px;
-    border-color: #6C63FF;
+    border-color: Theme.accent;
 
     HorizontalLayout {
         padding: 10px;
@@ -207,7 +241,7 @@ component SongRow inherits Rectangle {
             width: 48px;
             height: 48px;
             border-radius: 8px;
-            background: #252A3B;
+            background: Theme.placeholder;
             clip: true;
 
             if song.has-cover: Image {
@@ -217,7 +251,7 @@ component SongRow inherits Rectangle {
                 image-fit: cover;
             }
             if !song.has-cover: NoteIcon {
-                icon-color: is-current ? #8B7BFF : #7E87A3;
+                icon-color: is-current ? Theme.accent-2 : Theme.text-5;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
             }
@@ -231,7 +265,7 @@ component SongRow inherits Rectangle {
 
             Text {
                 text: song.title;
-                color: is-current ? #A89DFF : #F0F2F8;
+                color: is-current ? Theme.accent-3 : Theme.text-1;
                 font-size: 15px;
                 font-weight: 600;
                 overflow: elide;
@@ -240,14 +274,14 @@ component SongRow inherits Rectangle {
                 spacing: 6px;
                 Text {
                     text: song.artist;
-                    color: #939BB5;
+                    color: Theme.text-3;
                     font-size: 12px;
                     overflow: elide;
                     horizontal-stretch: 1;
                 }
                 Text {
                     text: song.format-label + " • " + song.duration-text;
-                    color: #6D7590;
+                    color: Theme.text-dim;
                     font-size: 11px;
                 }
             }
@@ -259,7 +293,7 @@ component SongRow inherits Rectangle {
             height: 48px;
             HeartIcon {
                 filled: song.is-favorite;
-                icon-color: song.is-favorite ? #FF5E7E : #7E87A3;
+                icon-color: song.is-favorite ? Theme.heart : Theme.text-5;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
             }
@@ -274,7 +308,7 @@ component SongRow inherits Rectangle {
             height: 48px;
             Text {
                 text: show-remove ? "x" : "+";
-                color: show-remove ? #FF7B7B : #939BB5;
+                color: show-remove ? Theme.danger : Theme.text-3;
                 font-size: 18px;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -291,7 +325,7 @@ component SongRow inherits Rectangle {
         }
     }
 
-    TouchArea {
+    ta := TouchArea {
         x: 0px;
         y: 0px;
         width: parent.width - 78px;
@@ -302,7 +336,7 @@ component SongRow inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "Music";
-    background: #0E1015;
+    background: Theme.bg;
     default-font-size: 14px;
 
     // Permission & status
@@ -427,7 +461,7 @@ export component AppWindow inherits Window {
         // Top Header
         Rectangle {
             height: 56px;
-            background: #0E1015;
+            background: Theme.bg;
             HorizontalLayout {
                 padding-left: 16px;
                 padding-right: 16px;
@@ -438,13 +472,13 @@ export component AppWindow inherits Window {
                     alignment: center;
                     Text {
                         text: "Music";
-                        color: #F4F6FC;
+                        color: Theme.text-1;
                         font-size: 20px;
                         font-weight: 700;
                     }
                     Text {
                         text: total-song-count + " Titel";
-                        color: #848DA8;
+                        color: Theme.text-4;
                         font-size: 11px;
                     }
                 }
@@ -470,19 +504,19 @@ export component AppWindow inherits Window {
                         height: 34px;
                         width: 40px;
                         border-radius: 17px;
-                        background: #222634;
+                        background: Theme.surface-3;
                         border-width: 1px;
-                        border-color: #2E3446;
+                        border-color: Theme.border;
                         if is-scanning: Text {
                             text: "...";
-                            color: #C5CBE0;
+                            color: Theme.text-2;
                             font-size: 12px;
                             font-weight: 600;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                         }
                         if !is-scanning: RefreshIcon {
-                            icon-color: #C5CBE0;
+                            icon-color: Theme.text-2;
                             x: (parent.width - self.width) / 2;
                             y: (parent.height - self.height) / 2;
                         }
@@ -504,14 +538,14 @@ export component AppWindow inherits Window {
 
                 Text {
                     text: "Audio-Berechtigung benötigt";
-                    color: #F4F6FC;
+                    color: Theme.text-1;
                     font-size: 18px;
                     font-weight: 700;
                     horizontal-alignment: center;
                 }
                 Text {
                     text: "Damit Music deine lokalen Musikdateien finden und abspielen kann, wird Zugriff auf deine Audiodateien benötigt.";
-                    color: #9DA5BD;
+                    color: Theme.text-3;
                     font-size: 14px;
                     wrap: word-wrap;
                     horizontal-alignment: center;
@@ -575,7 +609,7 @@ export component AppWindow inherits Window {
                     }
                     Text {
                         text: detail-title;
-                        color: #F4F6FC;
+                        color: Theme.text-1;
                         font-size: 16px;
                         font-weight: 700;
                         overflow: elide;
@@ -638,7 +672,7 @@ export component AppWindow inherits Window {
                     Rectangle {
                         height: 68px;
                         border-radius: 12px;
-                        background: #161922;
+                        background: Theme.surface;
                         init => {
                             if !album.has-cover { root.request-cover(album.cover-song-id); }
                         }
@@ -649,7 +683,7 @@ export component AppWindow inherits Window {
                                 width: 48px;
                                 height: 48px;
                                 border-radius: 8px;
-                                background: #252A3B;
+                                background: Theme.placeholder;
                                 clip: true;
                                 if album.has-cover: Image {
                                     source: album.cover;
@@ -658,7 +692,7 @@ export component AppWindow inherits Window {
                                     image-fit: cover;
                                 }
                                 if !album.has-cover: DiscIcon {
-                                    icon-color: #7E87A3;
+                                    icon-color: Theme.text-5;
                                     x: (parent.width - self.width) / 2;
                                     y: (parent.height - self.height) / 2;
                                 }
@@ -669,14 +703,14 @@ export component AppWindow inherits Window {
                                 spacing: 2px;
                                 Text {
                                     text: album.name;
-                                    color: #F0F2F8;
+                                    color: Theme.text-1;
                                     font-size: 15px;
                                     font-weight: 600;
                                     overflow: elide;
                                 }
                                 Text {
                                     text: album.artist + " • " + album.song-count + " Titel";
-                                    color: #8E96B0;
+                                    color: Theme.text-4;
                                     font-size: 12px;
                                     overflow: elide;
                                 }
@@ -699,7 +733,7 @@ export component AppWindow inherits Window {
                     Rectangle {
                         height: 60px;
                         border-radius: 12px;
-                        background: #161922;
+                        background: Theme.surface;
                         HorizontalLayout {
                             padding: 12px;
                             spacing: 12px;
@@ -708,14 +742,14 @@ export component AppWindow inherits Window {
                                 alignment: center;
                                 Text {
                                     text: artist.name;
-                                    color: #F0F2F8;
+                                    color: Theme.text-1;
                                     font-size: 15px;
                                     font-weight: 600;
                                     overflow: elide;
                                 }
                                 Text {
                                     text: artist.album-count + " Alben • " + artist.song-count + " Titel";
-                                    color: #8E96B0;
+                                    color: Theme.text-4;
                                     font-size: 12px;
                                 }
                             }
@@ -737,7 +771,7 @@ export component AppWindow inherits Window {
                     Rectangle {
                         height: 60px;
                         border-radius: 12px;
-                        background: #161922;
+                        background: Theme.surface;
                         HorizontalLayout {
                             padding: 12px;
                             spacing: 12px;
@@ -746,14 +780,14 @@ export component AppWindow inherits Window {
                                 alignment: center;
                                 Text {
                                     text: folder.name;
-                                    color: #F0F2F8;
+                                    color: Theme.text-1;
                                     font-size: 15px;
                                     font-weight: 600;
                                     overflow: elide;
                                 }
                                 Text {
                                     text: folder.song-count + " Titel • " + folder.path;
-                                    color: #8E96B0;
+                                    color: Theme.text-4;
                                     font-size: 11px;
                                     overflow: elide;
                                 }
@@ -799,7 +833,7 @@ export component AppWindow inherits Window {
                         Rectangle {
                             height: 60px;
                             border-radius: 12px;
-                            background: #161922;
+                            background: Theme.surface;
                             HorizontalLayout {
                                 padding: 12px;
                                 spacing: 10px;
@@ -808,20 +842,20 @@ export component AppWindow inherits Window {
                                     alignment: center;
                                     Text {
                                         text: pl.name;
-                                        color: #F0F2F8;
+                                        color: Theme.text-1;
                                         font-size: 15px;
                                         font-weight: 600;
                                     }
                                     Text {
                                         text: pl.song-count + " Titel";
-                                        color: #8E96B0;
+                                        color: Theme.text-4;
                                         font-size: 12px;
                                     }
                                 }
                                 Rectangle {
                                     width: 34px;
                                     TrashIcon {
-                                        icon-color: #939BB5;
+                                        icon-color: Theme.text-3;
                                         x: (parent.width - self.width) / 2;
                                         y: (parent.height - self.height) / 2;
                                     }
@@ -864,9 +898,10 @@ export component AppWindow inherits Window {
         // Mini-Player Bar
         if has-current-song: Rectangle {
             height: 64px;
-            background: #1A1E2B;
+            // Pressed-Feedback beim Antippen (öffnet das Overlay)
+            background: mini-ta.pressed ? Theme.surface-2 : Theme.mini;
             border-width: 1px;
-            border-color: #2A3045;
+            border-color: Theme.border-mini;
 
             HorizontalLayout {
                 padding-left: 14px;
@@ -878,7 +913,7 @@ export component AppWindow inherits Window {
                     height: 44px;
                     y: 10px;
                     border-radius: 8px;
-                    background: #282E42;
+                    background: Theme.placeholder;
                     clip: true;
                     if current-has-cover: Image {
                         source: current-cover;
@@ -887,7 +922,7 @@ export component AppWindow inherits Window {
                         image-fit: cover;
                     }
                     if !current-has-cover: NoteIcon {
-                        icon-color: #8B7BFF;
+                        icon-color: Theme.accent-2;
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2;
                     }
@@ -898,14 +933,14 @@ export component AppWindow inherits Window {
                     alignment: center;
                     Text {
                         text: current-title;
-                        color: #F4F6FC;
+                        color: Theme.text-1;
                         font-size: 14px;
                         font-weight: 600;
                         overflow: elide;
                     }
                     Text {
                         text: current-artist;
-                        color: #959DB8;
+                        color: Theme.text-3;
                         font-size: 12px;
                         overflow: elide;
                     }
@@ -914,13 +949,13 @@ export component AppWindow inherits Window {
                 Rectangle {
                     width: 40px;
                     if is-playing: PauseIcon {
-                        icon-color: #FFFFFF;
+                        icon-color: Theme.on-accent;
                         width: 20px; height: 20px;
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2;
                     }
                     if !is-playing: PlayIcon {
-                        icon-color: #FFFFFF;
+                        icon-color: Theme.on-accent;
                         width: 20px; height: 20px;
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2;
@@ -933,7 +968,7 @@ export component AppWindow inherits Window {
                 Rectangle {
                     width: 36px;
                     NextIcon {
-                        icon-color: #C5CBE0;
+                        icon-color: Theme.text-2;
                         width: 20px; height: 20px;
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2;
@@ -944,7 +979,7 @@ export component AppWindow inherits Window {
                 }
             }
 
-            TouchArea {
+            mini-ta := TouchArea {
                 x: 0px;
                 y: 0px;
                 width: parent.width - 96px;
@@ -960,7 +995,7 @@ export component AppWindow inherits Window {
         // oberhalb der Android-Gestenzone.
         Rectangle {
             height: 54px + root.safe-area-insets.bottom;
-            background: #12151D;
+            background: Theme.bar;
             HorizontalLayout {
                 width: parent.width;
                 height: 54px;
@@ -972,11 +1007,20 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     Text {
                         text: item;
-                        color: root.active-tab == idx ? #8B7BFF : #7E87A3;
+                        color: root.active-tab == idx ? Theme.accent-2 : Theme.text-5;
                         font-size: 11px;
                         font-weight: root.active-tab == idx ? 700 : 500;
                         horizontal-alignment: center;
                         vertical-alignment: center;
+                    }
+                    // Aktive-Markierung: dezente Akzent-Linie unter dem Label
+                    if root.active-tab == idx: Rectangle {
+                        width: 28px;
+                        height: 2px;
+                        border-radius: 1px;
+                        background: Theme.accent-2;
+                        x: (parent.width - self.width) / 2;
+                        y: parent.height - 6px;
                     }
                     TouchArea {
                         clicked => {
@@ -994,7 +1038,7 @@ export component AppWindow inherits Window {
     if show-now-playing: Rectangle {
         width: parent.width;
         height: parent.height;
-        background: #0E1015;
+        background: Theme.bg;
 
         TouchArea {} // block clicks behind
 
@@ -1015,7 +1059,7 @@ export component AppWindow inherits Window {
                 }
                 Text {
                     text: current-format;
-                    color: #8B7BFF;
+                    color: Theme.accent-2;
                     font-size: 12px;
                     font-weight: 700;
                     vertical-alignment: center;
@@ -1029,7 +1073,7 @@ export component AppWindow inherits Window {
                     width: 240px;
                     height: 240px;
                     border-radius: 20px;
-                    background: #1B2030;
+                    background: Theme.placeholder;
                     clip: true;
 
                     if current-has-cover: Image {
@@ -1039,7 +1083,7 @@ export component AppWindow inherits Window {
                         image-fit: cover;
                     }
                     if !current-has-cover: NoteIcon {
-                        icon-color: #6C63FF;
+                        icon-color: Theme.accent;
                         width: 72px; height: 72px;
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2;
@@ -1052,7 +1096,7 @@ export component AppWindow inherits Window {
                 spacing: 4px;
                 Text {
                     text: current-title;
-                    color: #F4F6FC;
+                    color: Theme.text-1;
                     font-size: 20px;
                     font-weight: 700;
                     horizontal-alignment: center;
@@ -1060,7 +1104,7 @@ export component AppWindow inherits Window {
                 }
                 Text {
                     text: current-artist + " • " + current-album;
-                    color: #939BB5;
+                    color: Theme.text-3;
                     font-size: 14px;
                     horizontal-alignment: center;
                     overflow: elide;
@@ -1077,7 +1121,7 @@ export component AppWindow inherits Window {
                         y: (parent.height - self.height) / 2;
                         height: 4px;
                         border-radius: 2px;
-                        background: #2E3446;
+                        background: Theme.border;
                     }
                     // Fortschritt
                     Rectangle {
@@ -1085,7 +1129,7 @@ export component AppWindow inherits Window {
                         y: (parent.height - self.height) / 2;
                         height: 4px;
                         border-radius: 2px;
-                        background: #6C63FF;
+                        background: Theme.accent;
                         width: parent.width * min(1, max(0, root.slider-pos / max(1, root.duration-ms)));
                     }
                     // Griff
@@ -1093,7 +1137,7 @@ export component AppWindow inherits Window {
                         width: 16px;
                         height: 16px;
                         border-radius: 8px;
-                        background: #F4F6FC;
+                        background: Theme.on-accent;
                         y: (parent.height - self.height) / 2;
                         x: (parent.width - self.width) * min(1, max(0, root.slider-pos / max(1, root.duration-ms)));
                     }
@@ -1121,12 +1165,12 @@ export component AppWindow inherits Window {
                     alignment: space-between;
                     Text {
                         text: root.position-text;
-                        color: #8E96B0;
+                        color: Theme.text-4;
                         font-size: 12px;
                     }
                     Text {
                         text: root.duration-text;
-                        color: #8E96B0;
+                        color: Theme.text-4;
                         font-size: 12px;
                     }
                 }
@@ -1148,15 +1192,15 @@ export component AppWindow inherits Window {
                     width: 64px;
                     height: 64px;
                     border-radius: 32px;
-                    background: #6C63FF;
+                    background: Theme.accent;
                     if is-playing: PauseIcon {
-                        icon-color: #FFFFFF;
+                        icon-color: Theme.on-accent;
                         width: 28px; height: 28px;
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2;
                     }
                     if !is-playing: PlayIcon {
-                        icon-color: #FFFFFF;
+                        icon-color: Theme.on-accent;
                         width: 28px; height: 28px;
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2;
@@ -1201,7 +1245,7 @@ export component AppWindow inherits Window {
     if show-sleep-timer: Rectangle {
         width: parent.width;
         height: parent.height;
-        background: #000000AA;
+        background: Theme.scrim;
         TouchArea { clicked => { root.show-sleep-timer = false; } }
 
         Rectangle {
@@ -1210,9 +1254,9 @@ export component AppWindow inherits Window {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             border-radius: 16px;
-            background: #181C28;
+            background: Theme.surface-2;
             border-width: 1px;
-            border-color: #2E3446;
+            border-color: Theme.border;
 
             TouchArea {}
 
@@ -1221,7 +1265,7 @@ export component AppWindow inherits Window {
                 spacing: 14px;
                 Text {
                     text: "Sleep Timer (" + root.sleep-timer-label + ")";
-                    color: #F4F6FC;
+                    color: Theme.text-1;
                     font-size: 17px;
                     font-weight: 700;
                 }
@@ -1257,7 +1301,7 @@ export component AppWindow inherits Window {
     if show-equalizer: Rectangle {
         width: parent.width;
         height: parent.height;
-        background: #000000AA;
+        background: Theme.scrim;
         TouchArea { clicked => { root.show-equalizer = false; } }
 
         Rectangle {
@@ -1266,9 +1310,9 @@ export component AppWindow inherits Window {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             border-radius: 16px;
-            background: #181C28;
+            background: Theme.surface-2;
             border-width: 1px;
-            border-color: #2E3446;
+            border-color: Theme.border;
 
             TouchArea {}
 
@@ -1280,7 +1324,7 @@ export component AppWindow inherits Window {
                     alignment: space-between;
                     Text {
                         text: "Equalizer & Bass Boost";
-                        color: #F4F6FC;
+                        color: Theme.text-1;
                         font-size: 17px;
                         font-weight: 700;
                         vertical-alignment: center;
@@ -1293,7 +1337,7 @@ export component AppWindow inherits Window {
 
                 if !eq-available: Text {
                     text: "Starte zuerst einen Song, um den Equalizer zu initialisieren.";
-                    color: #939BB5;
+                    color: Theme.text-3;
                     wrap: word-wrap;
                 }
 
@@ -1305,8 +1349,8 @@ export component AppWindow inherits Window {
                             spacing: 2px;
                             HorizontalLayout {
                                 alignment: space-between;
-                                Text { text: band.freq-label; color: #C5CBE0; font-size: 12px; }
-                                Text { text: round(band.level-mb / 100) + " dB"; color: #8B7BFF; font-size: 12px; }
+                                Text { text: band.freq-label; color: Theme.text-2; font-size: 12px; }
+                                Text { text: round(band.level-mb / 100) + " dB"; color: Theme.accent-2; font-size: 12px; }
                             }
                             Slider {
                                 minimum: root.eq-min-mb;
@@ -1319,8 +1363,8 @@ export component AppWindow inherits Window {
                             spacing: 2px;
                             HorizontalLayout {
                                 alignment: space-between;
-                                Text { text: "Bass Boost"; color: #C5CBE0; font-size: 12px; }
-                                Text { text: round(root.bass-boost-strength / 10) + "%"; color: #8B7BFF; font-size: 12px; }
+                                Text { text: "Bass Boost"; color: Theme.text-2; font-size: 12px; }
+                                Text { text: round(root.bass-boost-strength / 10) + "%"; color: Theme.accent-2; font-size: 12px; }
                             }
                             Slider {
                                 minimum: 0;
@@ -1348,7 +1392,7 @@ export component AppWindow inherits Window {
     if show-playlist-picker: Rectangle {
         width: parent.width;
         height: parent.height;
-        background: #000000AA;
+        background: Theme.scrim;
         TouchArea { clicked => { root.show-playlist-picker = false; } }
 
         Rectangle {
@@ -1357,9 +1401,9 @@ export component AppWindow inherits Window {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             border-radius: 16px;
-            background: #181C28;
+            background: Theme.surface-2;
             border-width: 1px;
-            border-color: #2E3446;
+            border-color: Theme.border;
 
             TouchArea {}
 
@@ -1368,7 +1412,7 @@ export component AppWindow inherits Window {
                 spacing: 12px;
                 Text {
                     text: "Zur Playlist hinzufügen";
-                    color: #F4F6FC;
+                    color: Theme.text-1;
                     font-size: 17px;
                     font-weight: 700;
                 }
@@ -1377,19 +1421,19 @@ export component AppWindow inherits Window {
                     for pl in playlists: Rectangle {
                         height: 46px;
                         border-radius: 8px;
-                        background: #222634;
+                        background: Theme.surface-3;
                         HorizontalLayout {
                             padding-left: 12px;
                             padding-right: 12px;
                             alignment: space-between;
                             Text {
                                 text: pl.name;
-                                color: #F0F2F8;
+                                color: Theme.text-1;
                                 vertical-alignment: center;
                             }
                             Text {
                                 text: pl.song-count + " Titel";
-                                color: #8E96B0;
+                                color: Theme.text-4;
                                 font-size: 12px;
                                 vertical-alignment: center;
                             }
