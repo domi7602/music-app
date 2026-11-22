@@ -657,6 +657,16 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
     android_bridge::init_player_connection();
 
     let state = Rc::new(RefCell::new(AppState::new(db, cache_path)));
+
+    // Back-Zaehler initial uebernehmen: Der Prozess (Media3-Service) ueberlebt
+    // die Activity — bei Warm-Relaunch behaelt Kotlin seinen alten Zaehlerstand
+    // (echte Back-Druecker der vorherigen Session), waehrend Rust frisch bei 0
+    // startet. Ohne Sync wuerde der ERSTE Poll das als frischen Back lesen und
+    // die gerade geoeffnete App sofort selbst beenden (finish_activity).
+    {
+        let mut s = state.borrow_mut();
+        s.back_seq = android_bridge::get_back_request_seq();
+    }
     {
         let s = state.borrow();
         ui.set_songs(ModelRc::from(s.songs_model.clone()));
