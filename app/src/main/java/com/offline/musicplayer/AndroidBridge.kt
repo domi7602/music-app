@@ -269,16 +269,6 @@ object AndroidBridge {
     }
 
     @JvmStatic
-    fun pausePlayback() {
-        mainHandler.post {
-            val state = playerConnection?.state?.value
-            if (state?.isPlaying == true) {
-                playerConnection?.togglePlayPause()
-            }
-        }
-    }
-
-    @JvmStatic
     fun seekTo(posMs: Long) {
         mainHandler.post { playerConnection?.seekTo(posMs) }
     }
@@ -306,11 +296,6 @@ object AndroidBridge {
         }
     }
 
-    @JvmStatic
-    fun setPlaybackSpeed(speed: Float) {
-        mainHandler.post { playerConnection?.setPlaybackSpeed(speed) }
-    }
-
     // Sleep-Timer: läuft im PlaybackService (SleepTimerController), überlebt das
     // Schließen der Activity. Enforcement + Fade-out komplett auf Kotlin-Seite.
     @JvmStatic
@@ -329,8 +314,8 @@ object AndroidBridge {
     }
 
     @JvmStatic
-    fun setPlayerVolume(volume: Float) {
-        // Handled via Media3/PlaybackService if needed; SleepTimer fade is optional
+    fun setPlaybackSpeed(speed: Float) {
+        mainHandler.post { playerConnection?.setPlaybackSpeed(speed) }
     }
 
     @JvmStatic
@@ -344,11 +329,6 @@ object AndroidBridge {
         obj.put("shuffleEnabled", s.shuffleEnabled)
         obj.put("repeatMode", s.repeatMode.ordinal)
         obj.put("playbackSpeed", s.playbackSpeed.toDouble())
-        val qArr = JSONArray()
-        for (idStr in s.queueMediaIds) {
-            idStr.toLongOrNull()?.let { qArr.put(it) }
-        }
-        obj.put("queueIds", qArr)
         // Sleep-Timer-Zustand (OFF=0, COUNTDOWN=1, END_OF_TRACK=2)
         val timerState = SleepTimerController.state.value
         obj.put("sleepTimerMode", timerState.mode.ordinal)

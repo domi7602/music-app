@@ -1,6 +1,5 @@
 use crate::models::Playlist;
 use rusqlite::{params, Connection, Result};
-use std::collections::HashSet;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -124,18 +123,6 @@ impl MusicDb {
             params![trimmed, now_ms()],
         )?;
         Ok(self.conn.last_insert_rowid())
-    }
-
-    pub fn rename_playlist(&self, playlist_id: i64, new_name: &str) -> Result<()> {
-        let trimmed = new_name.trim();
-        if trimmed.is_empty() {
-            return Ok(());
-        }
-        self.conn.execute(
-            "UPDATE playlists SET name = ?1 WHERE id = ?2",
-            params![trimmed, playlist_id],
-        )?;
-        Ok(())
     }
 
     pub fn delete_playlist(&self, playlist_id: i64) -> Result<()> {

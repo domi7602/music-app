@@ -17,7 +17,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -106,7 +105,8 @@ class PlayerConnection(context: Context) {
         controller = null
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
-        scope.cancel()
+        // Scope NICHT canceln: ein späteres connect() launched den Progress-Poll
+        // sonst auf einem bereits toten Scope (latent, heute ohne disconnect-Aufrufer)
     }
 
     private fun withController(action: (MediaController) -> Unit) {

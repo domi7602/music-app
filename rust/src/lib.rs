@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 slint::include_modules!();
 
@@ -121,6 +121,8 @@ struct AppState {
     current_song_id: i64,
     repeat_mode: RepeatMode,
     playback_speed: f32,
+    shuffle_enabled: bool,
+    toggle_hold_until: Option<Instant>,
 
     scan_done: bool,
     restore_attempted: bool,
@@ -169,6 +171,8 @@ impl AppState {
             current_song_id: -1,
             repeat_mode: RepeatMode::Off,
             playback_speed: 1.0,
+            shuffle_enabled: false,
+            toggle_hold_until: None,
             scan_done: false,
             restore_attempted: false,
         }
@@ -444,6 +448,13 @@ impl AppState {
             .map(|(i, s)| (s.id, i))
             .collect();
         self.art_missing.clear();
+        // Offene Detail-Ansicht würde nach Rescan veraltete Songs zeigen —
+        // zurück in die Übersicht statt halbwahrer Listen
+        self.detail_mode = 0;
+        self.current_playlist_id = None;
+        self.detail_songs.clear();
+        ui.set_detail_mode(0);
+
         self.reload_db_data();
         self.rebuild_collections(ui);
         self.refresh_song_lists(ui);
@@ -720,9 +731,15 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
     ui.on_seek_to(|pos| android_bridge::seek_to(pos as i64));
     {
         let ui_weak = ui.as_weak();
+        let st = Rc::clone(&state);
         ui.on_toggle_shuffle(move || {
             if let Some(ui) = ui_weak.upgrade() {
-                let next = !ui.get_shuffle_enabled();
+                let mut s = st.borrow_mut();
+                // Ziel-State in Rust führen, nicht die vom Poll überschriebene
+                // UI-Property, und kurz gegen Snapshot-Echos sperren
+                let next = !s.shuffle_enabled;
+                s.shuffle_enabled = next;
+                s.toggle_hold_until = Some(Instant::now());
                 ui.set_shuffle_enabled(next);
                 android_bridge::set_shuffle(next);
             }
@@ -735,6 +752,7 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
             if let Some(ui) = ui_weak.upgrade() {
                 let mut s = st.borrow_mut();
                 s.repeat_mode = s.repeat_mode.next();
+                s.toggle_hold_until = Some(Instant::now());
                 let mode = s.repeat_mode as i32;
                 ui.set_repeat_mode(mode);
                 android_bridge::set_repeat_mode(mode);
@@ -754,6 +772,7 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
                     .unwrap_or(1);
                 let next = speeds[(idx + 1) % speeds.len()];
                 s.playback_speed = next;
+                s.toggle_hold_until = Some(Instant::now());
                 ui.set_playback_speed(next);
                 android_bridge::set_playback_speed(next);
             }
@@ -993,13 +1012,25 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
                     ui.set_is_playing(snap.is_playing);
                     ui.set_position_ms(snap.position_ms as f32);
                     ui.set_duration_ms(snap.duration_ms.max(1) as f32);
+                    // Seek-Bar nur beschreiben, wenn kein Griff aktiv ist
+                    if !ui.get_seeking() {
+                        ui.set_slider_pos(snap.position_ms as f32);
+                    }
                     ui.set_position_text(SharedString::from(format_duration_ms(snap.position_ms)));
                     ui.set_duration_text(SharedString::from(format_duration_ms(snap.duration_ms)));
-                    ui.set_shuffle_enabled(snap.shuffle_enabled);
-                    ui.set_repeat_mode(snap.repeat_mode);
-                    ui.set_playback_speed(snap.playback_speed);
-                    s.repeat_mode = RepeatMode::from_i32(snap.repeat_mode);
-                    s.playback_speed = snap.playback_speed;
+                    // Echo-Unterdrückung: frisch kommandierte Toggle-Werte nicht vom
+                    // (verzögerten) Snapshot zurücküberschreiben, sonst kann ein
+                    // Double-Tap den Endzustand invertieren
+                    if s.toggle_hold_until
+                        .is_none_or(|t| t.elapsed() >= Duration::from_millis(600))
+                    {
+                        s.shuffle_enabled = snap.shuffle_enabled;
+                        s.repeat_mode = RepeatMode::from_i32(snap.repeat_mode);
+                        s.playback_speed = snap.playback_speed;
+                        ui.set_shuffle_enabled(snap.shuffle_enabled);
+                        ui.set_repeat_mode(snap.repeat_mode);
+                        ui.set_playback_speed(snap.playback_speed);
+                    }
 
                     // Sleep-Timer-Label autoritativ aus dem Kotlin-Controller
                     // (0 = aus, 1 = Countdown, 2 = Track-Ende)
@@ -1055,10 +1086,10 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
 /// libc++ von NDK r29 fehlt (-> UnsatisfiedLinkError beim Laden). Die Funktion wird nur für
 /// prozessinterne Hash-Tabellen genutzt, daher genügt ein konsistenter Hash (FNV-1a).
 #[no_mangle]
-pub extern "C" fn _ZNSt6__ndk113__hash_memoryEPKvm(ptr: *const u8, len: usize) -> usize {
+pub unsafe extern "C" fn _ZNSt6__ndk113__hash_memoryEPKvm(ptr: *const u8, len: usize) -> usize {
     let mut h: u64 = 0xcbf29ce484222325;
     if !ptr.is_null() {
-        let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+        let bytes = std::slice::from_raw_parts(ptr, len);
         for b in bytes {
             h ^= *b as u64;
             h = h.wrapping_mul(0x100000001b3);

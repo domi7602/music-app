@@ -150,8 +150,6 @@ pub struct PlaybackSnapshot {
     pub repeat_mode: i32,
     #[serde(rename = "playbackSpeed")]
     pub playback_speed: f32,
-    #[serde(rename = "queueIds")]
-    pub queue_ids: Vec<i64>,
     /// 0 = aus, 1 = Countdown, 2 = Track-Ende (autoritativ: Kotlin-SleepTimerController)
     #[serde(rename = "sleepTimerMode", default)]
     pub sleep_timer_mode: i32,

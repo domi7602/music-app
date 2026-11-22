@@ -4,8 +4,6 @@ use jni::{JNIEnv, JavaVM};
 use log::error;
 use std::path::PathBuf;
 
-const BRIDGE_CLASS: &str = "com/offline/musicplayer/AndroidBridge";
-
 fn with_env<F, R>(f: F) -> Option<R>
 where
     F: FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<R>,
@@ -231,10 +229,6 @@ pub fn play_previous() {
     call_void_bridge("playPrevious");
 }
 
-pub fn pause_playback() {
-    call_void_bridge("pausePlayback");
-}
-
 pub fn seek_to(pos_ms: i64) {
     let _ = with_env(|env, ctx| {
         let cls = find_bridge_class(env, ctx)?;
@@ -268,14 +262,6 @@ pub fn set_playback_speed(speed: f32) {
     let _ = with_env(|env, ctx| {
         let cls = find_bridge_class(env, ctx)?;
         env.call_static_method(cls, "setPlaybackSpeed", "(F)V", &[JValue::Float(speed)])?;
-        Ok(())
-    });
-}
-
-pub fn set_player_volume(volume: f32) {
-    let _ = with_env(|env, ctx| {
-        let cls = find_bridge_class(env, ctx)?;
-        env.call_static_method(cls, "setPlayerVolume", "(F)V", &[JValue::Float(volume)])?;
         Ok(())
     });
 }

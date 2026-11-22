@@ -2,26 +2,17 @@ package com.offline.musicplayer.data
 
 import android.content.ContentUris
 import android.content.Context
-import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.provider.MediaStore
-import com.offline.musicplayer.model.Album
-import com.offline.musicplayer.model.Artist
-import com.offline.musicplayer.model.MusicFolder
-import com.offline.musicplayer.model.Playlist
 import com.offline.musicplayer.model.Song
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
-import kotlin.coroutines.resume
 
 class MusicRepository(context: Context) {
 
     private val appContext = context.applicationContext
-    private val db = MusicDatabaseHelper(appContext)
 
     suspend fun loadLocalSongs(): List<Song> = withContext(Dispatchers.IO) {
         val songs = mutableListOf<Song>()
@@ -146,117 +137,6 @@ class MusicRepository(context: Context) {
         }
 
         songs
-    }
-
-    suspend fun triggerMediaScan(): Unit = withContext(Dispatchers.IO) {
-        val candidateDirs = listOfNotNull(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        ).filter { it.exists() && it.isDirectory }
-
-        val filesToScan = mutableListOf<String>()
-        candidateDirs.forEach { dir ->
-            dir.walkTopDown()
-                .maxDepth(5)
-                .filter { it.isFile && hasSupportedExtension(it.name) }
-                .take(500)
-                .forEach { filesToScan.add(it.absolutePath) }
-        }
-
-        if (filesToScan.isEmpty()) return@withContext
-
-        suspendCancellableCoroutine { cont ->
-            var remaining = filesToScan.size
-            MediaScannerConnection.scanFile(
-                appContext,
-                filesToScan.toTypedArray(),
-                null
-            ) { _, _ ->
-                remaining -= 1
-                if (remaining <= 0 && cont.isActive) {
-                    cont.resume(Unit)
-                }
-            }
-        }
-    }
-
-    fun buildAlbums(songs: List<Song>): List<Album> {
-        return songs.groupBy { it.albumId to it.album }
-            .values
-            .map { albumSongs ->
-                val sorted = albumSongs.sortedWith(
-                    compareBy<Song> { if (it.trackNumber > 0) it.trackNumber else Int.MAX_VALUE }
-                        .thenBy { it.title.lowercase() }
-                )
-                val first = sorted.first()
-                Album(
-                    id = first.albumId,
-                    name = first.album,
-                    artist = sorted.map { it.artist }.distinct().let { artists ->
-                        if (artists.size == 1) artists.first() else "Verschiedene Künstler"
-                    },
-                    artworkUri = first.albumArtUri,
-                    sampleSongUri = first.contentUri,
-                    songs = sorted
-                )
-            }
-            .sortedBy { it.name.lowercase() }
-    }
-
-    fun buildArtists(songs: List<Song>): List<Artist> {
-        return songs.groupBy { it.artist }
-            .map { (artistName, artistSongs) ->
-                Artist(
-                    name = artistName,
-                    albums = buildAlbums(artistSongs),
-                    songs = artistSongs.sortedBy { it.title.lowercase() }
-                )
-            }
-            .sortedBy { it.name.lowercase() }
-    }
-
-    fun buildFolders(songs: List<Song>): List<MusicFolder> {
-        return songs.groupBy { it.folderPath }
-            .map { (path, folderSongs) ->
-                MusicFolder(
-                    path = path,
-                    name = folderSongs.first().folderName,
-                    songs = folderSongs.sortedBy { it.title.lowercase() }
-                )
-            }
-            .sortedBy { it.name.lowercase() }
-    }
-
-    suspend fun getFavoriteIds(): Set<Long> = withContext(Dispatchers.IO) {
-        db.getFavoriteIds()
-    }
-
-    suspend fun toggleFavorite(songId: Long): Boolean = withContext(Dispatchers.IO) {
-        db.toggleFavorite(songId)
-    }
-
-    suspend fun getPlaylists(): List<Playlist> = withContext(Dispatchers.IO) {
-        db.getPlaylists()
-    }
-
-    suspend fun createPlaylist(name: String): Long = withContext(Dispatchers.IO) {
-        db.createPlaylist(name)
-    }
-
-    suspend fun renamePlaylist(playlistId: Long, newName: String) = withContext(Dispatchers.IO) {
-        db.renamePlaylist(playlistId, newName)
-    }
-
-    suspend fun deletePlaylist(playlistId: Long) = withContext(Dispatchers.IO) {
-        db.deletePlaylist(playlistId)
-    }
-
-    suspend fun addSongToPlaylist(playlistId: Long, songId: Long): Boolean = withContext(Dispatchers.IO) {
-        db.addSongToPlaylist(playlistId, songId)
-    }
-
-    suspend fun removeSongFromPlaylist(playlistId: Long, songId: Long) = withContext(Dispatchers.IO) {
-        db.removeSongFromPlaylist(playlistId, songId)
     }
 
     private fun normalizeFolderPath(rawPath: String): String {

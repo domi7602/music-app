@@ -341,6 +341,11 @@ export component AppWindow inherits Window {
     in-out property <bool> current-has-cover: false;
     in-out property <bool> is-playing: false;
     in-out property <float> position-ms: 0;
+    // Interaktive Seek-Bar: der Rust-Poll schreibt slider-pos nur, wenn kein
+    // Griff aktiv ist — der Standard-Slider kappt seine value-Bindung beim
+    // ersten Griff und friert danach ein (Overwritten-Bindings-Semantik)
+    in-out property <float> slider-pos: 0;
+    in-out property <bool> seeking: false;
     in-out property <float> duration-ms: 1;
     in-out property <string> position-text: "0:00";
     in-out property <string> duration-text: "0:00";
@@ -1062,14 +1067,55 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // Seek Slider
+            // Seek-Bar (Custom statt Standard-Slider, siehe slider-pos-Kommentar)
             VerticalLayout {
                 spacing: 4px;
-                Slider {
-                    minimum: 0;
-                    maximum: max(1, root.duration-ms);
-                    value: root.position-ms;
-                    released(val) => { root.seek-to(val); }
+                Rectangle {
+                    height: 28px;
+                    // Track
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        height: 4px;
+                        border-radius: 2px;
+                        background: #2E3446;
+                    }
+                    // Fortschritt
+                    Rectangle {
+                        x: 0px;
+                        y: (parent.height - self.height) / 2;
+                        height: 4px;
+                        border-radius: 2px;
+                        background: #6C63FF;
+                        width: parent.width * min(1, max(0, root.slider-pos / max(1, root.duration-ms)));
+                    }
+                    // Griff
+                    Rectangle {
+                        width: 16px;
+                        height: 16px;
+                        border-radius: 8px;
+                        background: #F4F6FC;
+                        y: (parent.height - self.height) / 2;
+                        x: (parent.width - self.width) * min(1, max(0, root.slider-pos / max(1, root.duration-ms)));
+                    }
+                    TouchArea {
+                        pointer-event(ev) => {
+                            if (ev.kind == PointerEventKind.down) {
+                                root.seeking = true;
+                            }
+                            if (root.seeking && (ev.kind == PointerEventKind.down || ev.kind == PointerEventKind.move)) {
+                                root.slider-pos = min(max(1, root.duration-ms), max(0, (self.mouse-x / self.width) * root.duration-ms));
+                            }
+                            if (ev.kind == PointerEventKind.up) {
+                                if (root.seeking) {
+                                    root.seek-to(root.slider-pos);
+                                }
+                                root.seeking = false;
+                            }
+                            if (ev.kind == PointerEventKind.cancel) {
+                                root.seeking = false;
+                            }
+                        }
+                    }
                 }
                 HorizontalLayout {
                     alignment: space-between;

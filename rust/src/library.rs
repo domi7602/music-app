@@ -9,6 +9,22 @@ pub fn norm(s: &str) -> String {
         .to_lowercase()
 }
 
+/// Kollations-Schlüssel für sortierbare Namen: Umlaute falten (DIN 5007-1-artig),
+/// damit „Über" unter U statt hinter Z landet — Byte-Vergleich sortiert falsch.
+fn collation_key(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.to_lowercase().chars() {
+        match ch {
+            'ä' => out.push_str("ae"),
+            'ö' => out.push_str("oe"),
+            'ü' => out.push_str("ue"),
+            'ß' => out.push_str("ss"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// Entfernt doppelte Songs (gleiche MediaStore-ID) und berechnet den Such-Schlüssel.
 pub fn prepare_songs(songs: Vec<Song>) -> Vec<Song> {
     let mut seen: HashSet<i64> = HashSet::with_capacity(songs.len());
@@ -31,12 +47,12 @@ pub fn prepare_songs(songs: Vec<Song>) -> Vec<Song> {
 
 pub fn sort_songs(songs: &mut [Song], sort: SortOption) {
     match sort {
-        SortOption::TitleAsc => songs.sort_by_cached_key(|s| s.title.to_lowercase()),
+        SortOption::TitleAsc => songs.sort_by_cached_key(|s| collation_key(&s.title)),
         SortOption::ArtistAsc => {
-            songs.sort_by_cached_key(|s| (s.artist.to_lowercase(), s.title.to_lowercase()))
+            songs.sort_by_cached_key(|s| (collation_key(&s.artist), collation_key(&s.title)))
         }
-        SortOption::DateAddedDesc => songs.sort_by(|a, b| b.date_added_sec.cmp(&a.date_added_sec)),
-        SortOption::DurationDesc => songs.sort_by(|a, b| b.duration_ms.cmp(&a.duration_ms)),
+        SortOption::DateAddedDesc => songs.sort_by_key(|s| std::cmp::Reverse(s.date_added_sec)),
+        SortOption::DurationDesc => songs.sort_by_key(|s| std::cmp::Reverse(s.duration_ms)),
     }
 }
 
@@ -44,7 +60,7 @@ pub fn filter_songs(songs: &[Song], query: &str, only: Option<&HashSet<i64>>) ->
     let q = norm(query);
     songs
         .iter()
-        .filter(|s| only.map_or(true, |f| f.contains(&s.id)))
+        .filter(|s| only.is_none_or(|f| f.contains(&s.id)))
         .filter(|s| q.is_empty() || s.search_key.contains(&q))
         .cloned()
         .collect()
@@ -60,7 +76,7 @@ fn track_key(s: &Song) -> (i32, i32, String) {
     (
         disc,
         if track > 0 { track } else { i32::MAX },
-        s.title.to_lowercase(),
+        collation_key(&s.title),
     )
 }
 
@@ -126,7 +142,7 @@ pub fn build_albums(songs: &[Song]) -> Vec<Album> {
             }
         })
         .collect();
-    albums.sort_by_cached_key(|a| a.name.to_lowercase());
+    albums.sort_by_cached_key(|a| collation_key(&a.name));
     for (i, a) in albums.iter_mut().enumerate() {
         a.id = i as i64;
     }
@@ -152,7 +168,7 @@ pub fn build_artists(songs: &[Song]) -> Vec<Artist> {
                 .map(|(n, _)| n.to_string())
                 .unwrap_or_default();
             let albums: HashSet<String> = list.iter().map(|s| norm(&s.album)).collect();
-            list.sort_by_cached_key(|s| s.title.to_lowercase());
+            list.sort_by_cached_key(|s| collation_key(&s.title));
             Artist {
                 name,
                 album_count: albums.len(),
@@ -160,7 +176,7 @@ pub fn build_artists(songs: &[Song]) -> Vec<Artist> {
             }
         })
         .collect();
-    artists.sort_by_cached_key(|a| a.name.to_lowercase());
+    artists.sort_by_cached_key(|a| collation_key(&a.name));
     artists
 }
 
@@ -172,7 +188,7 @@ pub fn build_folders(songs: &[Song]) -> Vec<MusicFolder> {
     let mut folders: Vec<MusicFolder> = map
         .into_iter()
         .map(|(path, mut list)| {
-            list.sort_by_cached_key(|s| s.title.to_lowercase());
+            list.sort_by_cached_key(|s| collation_key(&s.title));
             let name = list[0].folder_name.clone();
             MusicFolder {
                 path,
@@ -181,6 +197,6 @@ pub fn build_folders(songs: &[Song]) -> Vec<MusicFolder> {
             }
         })
         .collect();
-    folders.sort_by_cached_key(|f| f.name.to_lowercase());
+    folders.sort_by_cached_key(|f| collation_key(&f.name));
     folders
 }
