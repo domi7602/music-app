@@ -81,6 +81,29 @@ fn patch_rows<F: FnMut(&mut SongItem) -> bool>(m: &VecModel<SongItem>, mut f: F)
     }
 }
 
+/// Akzent-Paletten (accent, accent-2, accent-3):
+/// 0 Violett (Default), 1 Blau, 2 Türkis, 3 Grün, 4 Amber, 5 Pink.
+fn accent_palette(idx: i32) -> [(u8, u8, u8); 3] {
+    match idx {
+        1 => [(59, 130, 246), (96, 165, 250), (147, 197, 253)],
+        2 => [(20, 184, 166), (45, 212, 191), (94, 234, 212)],
+        3 => [(34, 197, 94), (74, 222, 128), (134, 239, 172)],
+        4 => [(245, 158, 11), (251, 191, 36), (253, 230, 138)],
+        5 => [(236, 72, 153), (244, 114, 182), (249, 168, 212)],
+        _ => [(108, 99, 255), (139, 123, 255), (168, 157, 255)],
+    }
+}
+
+/// Theme-Global live umfärben — die komplette UI folgt den Token-Bindungen.
+fn apply_accent(ui: &AppWindow, idx: i32) {
+    let [a, b, c] = accent_palette(idx);
+    let theme = ui.global::<Theme>();
+    theme.set_accent(slint::Color::from_rgb_u8(a.0, a.1, a.2));
+    theme.set_accent_2(slint::Color::from_rgb_u8(b.0, b.1, b.2));
+    theme.set_accent_3(slint::Color::from_rgb_u8(c.0, c.1, c.2));
+    ui.set_accent_index(idx);
+}
+
 struct AppState {
     db: Option<MusicDb>,
     cache_path: Option<PathBuf>,
@@ -345,13 +368,8 @@ impl AppState {
         self.refresh_favorites(ui);
 
         ui.set_favorites_only(self.favorites_only);
-        let sort_label = match self.sort {
-            SortOption::TitleAsc => "Titel A–Z",
-            SortOption::ArtistAsc => "Künstler A–Z",
-            SortOption::DateAddedDesc => "Neueste",
-            SortOption::DurationDesc => "Längste",
-        };
-        ui.set_sort_label(SharedString::from(sort_label));
+        // Sort-Label leitet die UI per I18n aus dem Index ab (DE/EN schaltbar)
+        ui.set_sort_index(self.sort as i32);
     }
 
     /// Nur die Herz-Markierungen in bestehenden Zeilen aktualisieren (kein Rebuild).
@@ -544,6 +562,56 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
         ui.set_albums(ModelRc::from(s.album_model.clone()));
         ui.set_visualizer_bands(ModelRc::from(s.viz_model.clone()));
     }
+
+    // Einstellungen aus der DB laden: Akzentfarbe + Sprache. Die Slint-Globals
+    // (Theme/I18n) sind von Rust aus schreibbar — die komplette UI färbt sich
+    // um bzw. übersetzt, ohne dass ein Element neu gebaut wird.
+    {
+        let s = state.borrow();
+        let accent_idx = s
+            .db
+            .as_ref()
+            .and_then(|db| db.get_setting("accent"))
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(0);
+        apply_accent(&ui, accent_idx);
+        let language = s
+            .db
+            .as_ref()
+            .and_then(|db| db.get_setting("language"))
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(0);
+        ui.global::<I18n>().set_language(language);
+    }
+
+    // Settings-Callbacks: Akzent & Sprache live schalten + in der DB persistieren
+    {
+        let ui_weak = ui.as_weak();
+        let st = Rc::clone(&state);
+        ui.on_set_accent(move |idx| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            apply_accent(&ui, idx);
+            if let Ok(s) = st.try_borrow() {
+                if let Some(db) = &s.db {
+                    let _ = db.set_setting("accent", &idx.to_string());
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let st = Rc::clone(&state);
+        ui.on_set_language(move |lang| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            ui.global::<I18n>().set_language(lang);
+            if let Ok(s) = st.try_borrow() {
+                if let Some(db) = &s.db {
+                    let _ = db.set_setting("language", &lang.to_string());
+                }
+            }
+        });
+    }
+
     let has_perm = android_bridge::has_audio_permission();
     ui.set_has_permission(has_perm);
 
@@ -1042,6 +1110,7 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
                     match snap.sleep_timer_mode {
                         1 => {
                             ui.set_sleep_timer_active(true);
+                            ui.set_sleep_timer_mode(1);
                             let rem = (snap.sleep_timer_remaining_ms.max(0) / 1000) as u64;
                             let mins = rem / 60;
                             let secs = rem % 60;
@@ -1051,11 +1120,11 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
                         }
                         2 => {
                             ui.set_sleep_timer_active(true);
-                            ui.set_sleep_timer_label(SharedString::from("Track-Ende"));
+                            ui.set_sleep_timer_mode(2);
                         }
                         _ => {
                             ui.set_sleep_timer_active(false);
-                            ui.set_sleep_timer_label(SharedString::from("Aus"));
+                            ui.set_sleep_timer_mode(0);
                         }
                     }
 
