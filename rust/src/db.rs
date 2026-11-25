@@ -78,13 +78,11 @@ impl MusicDb {
     }
 
     pub fn toggle_favorite(&self, song_id: i64) -> Result<bool> {
-        let exists: bool = self
-            .conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM favorites WHERE song_id = ?1)",
-                params![song_id],
-                |row| row.get(0),
-            )?;
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM favorites WHERE song_id = ?1)",
+            params![song_id],
+            |row| row.get(0),
+        )?;
         if exists {
             self.conn
                 .execute("DELETE FROM favorites WHERE song_id = ?1", params![song_id])?;
@@ -181,5 +179,89 @@ impl MusicDb {
             params![playlist_id, song_id],
         )?;
         Ok(())
+    }
+
+    /// Entfernt einen auf dem Gerät gelöschten Track vollständig aus Favoriten und Playlists.
+    /// Beide DELETEs laufen in einer Transaktion; bei Fehlern rollbackt `Transaction::drop`.
+    pub fn purge_song(&self, song_id: i64) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM favorites WHERE song_id = ?1", params![song_id])?;
+        tx.execute(
+            "DELETE FROM playlist_songs WHERE song_id = ?1",
+            params![song_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_db(path: &Path) -> MusicDb {
+        let db = MusicDb::open(path).unwrap();
+        db.conn
+            .execute_batch(
+                "CREATE TRIGGER fail_playlist_purge
+                 BEFORE DELETE ON playlist_songs
+                 BEGIN SELECT RAISE(ABORT, 'forced purge failure'); END;",
+            )
+            .unwrap();
+        db
+    }
+
+    #[test]
+    fn purge_song_rolls_back_favorites_when_playlist_delete_fails() {
+        let dir = std::env::temp_dir().join(format!(
+            "music-purge-rollback-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.db");
+        let db = test_db(&path);
+        db.conn
+            .execute("INSERT INTO favorites VALUES (7, 1)", [])
+            .unwrap();
+        let playlist_id = db.create_playlist("Test").unwrap();
+        assert!(db.add_song_to_playlist(playlist_id, 7).unwrap());
+
+        assert!(db.purge_song(7).is_err());
+        assert_eq!(db.get_favorite_list().unwrap(), vec![7]);
+        let playlist_count: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM playlist_songs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(playlist_count, 1);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn purge_song_commits_both_reference_deletes() {
+        let dir = std::env::temp_dir().join(format!(
+            "music-purge-commit-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.db");
+        let db = MusicDb::open(&path).unwrap();
+        db.conn
+            .execute("INSERT INTO favorites VALUES (7, 1)", [])
+            .unwrap();
+        let playlist_id = db.create_playlist("Test").unwrap();
+        assert!(db.add_song_to_playlist(playlist_id, 7).unwrap());
+
+        db.purge_song(7).unwrap();
+        assert!(db.get_favorite_list().unwrap().is_empty());
+        let playlist_count: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM playlist_songs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(playlist_count, 0);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

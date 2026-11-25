@@ -8,8 +8,8 @@ use crate::library::{
     build_albums, build_artists, build_folders, filter_songs, prepare_songs, sort_songs,
 };
 use crate::models::{
-    format_duration_ms, Album, Artist, MusicFolder, Playlist, QueueEntry, RepeatMode, Song,
-    SortOption,
+    format_duration_ms, Album, Artist, DeleteResult, MusicFolder, Playlist, QueueEntry, RepeatMode,
+    Song, SortOption,
 };
 use log::info;
 use slint::{
@@ -19,8 +19,9 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 slint::include_modules!();
@@ -43,11 +44,21 @@ struct ArtJob {
 }
 
 struct ArtQueue {
-    jobs: Mutex<Vec<ArtJob>>,
+    // (LIFO-Warteschlange, shutdown-Flag für sauberes Beenden bei Warm-Relaunch)
+    jobs: Mutex<(Vec<ArtJob>, bool)>,
     cv: Condvar,
 }
 
 type ArtResult = (i64, bool, Option<(u32, u32, Vec<u8>)>);
+
+fn id_str(id: i64) -> SharedString {
+    SharedString::from(id.to_string())
+}
+
+fn parse_id(raw: &str) -> Option<i64> {
+    let id = raw.parse::<i64>().ok()?;
+    (id >= 0).then_some(id)
+}
 
 fn spawn_art_workers(queue: Arc<ArtQueue>, tx: Sender<ArtResult>) {
     for _ in 0..2 {
@@ -57,10 +68,13 @@ fn spawn_art_workers(queue: Arc<ArtQueue>, tx: Sender<ArtResult>) {
             // LIFO: zuletzt angeforderte (= sichtbare) Cover zuerst
             let job = {
                 let mut g = queue.jobs.lock().unwrap();
-                while g.is_empty() {
+                while g.0.is_empty() && !g.1 {
                     g = queue.cv.wait(g).unwrap();
                 }
-                g.pop().unwrap()
+                if g.1 {
+                    break;
+                }
+                g.0.pop().unwrap()
             };
             let r = android_bridge::load_album_art_rgba(&job.content_uri, &job.art_uri, job.size);
             if tx.send((job.song_id, job.big, r)).is_err() {
@@ -109,6 +123,27 @@ fn apply_accent(ui: &AppWindow, idx: i32) {
     ui.set_accent_index(idx);
 }
 
+#[derive(Debug, Clone, Copy)]
+struct PendingDelete {
+    request_id: i64,
+    song_id: i64,
+}
+
+// Bleibt über Activity-Recreation hinweg stabil, solange der Native-Prozess lebt.
+static NEXT_DELETE_REQUEST_ID: AtomicI64 = AtomicI64::new(1);
+
+fn next_delete_request_id() -> i64 {
+    NEXT_DELETE_REQUEST_ID
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            if current == i64::MAX {
+                Some(1)
+            } else {
+                Some(current + 1)
+            }
+        })
+        .unwrap_or(1)
+}
+
 struct AppState {
     db: Option<MusicDb>,
     cache_path: Option<PathBuf>,
@@ -142,6 +177,7 @@ struct AppState {
     big_requested: i64,
 
     scan_rx: Option<Receiver<Vec<Song>>>,
+    scan_pending: bool,
 
     sort: SortOption,
     search_query: String,
@@ -151,6 +187,10 @@ struct AppState {
     picker_song_id: Option<i64>,
 
     current_song_id: i64,
+    current_song_resolved: bool,
+    current_song_actions_available: bool,
+    current_external_key: String,
+    pending_delete: HashMap<i64, PendingDelete>,
     repeat_mode: RepeatMode,
     playback_speed: f32,
     shuffle_enabled: bool,
@@ -166,6 +206,7 @@ struct AppState {
     // autoritativen Refresh nach EQ-Mutationen (Kotlin mutiert async via
     // mainHandler.post, ein synchrones Zurücklesen sähe stale Werte).
     eq_bands_model: Rc<VecModel<EqBandItem>>,
+    eq_preset_names: Vec<String>,
     eq_refresh_at: Option<Instant>,
 
     // Back-Taste: Kotlin zählt nur (dispatchKeyEvent konsumiert den Key),
@@ -173,10 +214,20 @@ struct AppState {
     back_seq: i32,
 }
 
+impl Drop for AppState {
+    fn drop(&mut self) {
+        if let Ok(mut g) = self.art_queue.jobs.lock() {
+            g.1 = true;
+            g.0.clear();
+        }
+        self.art_queue.cv.notify_all();
+    }
+}
+
 impl AppState {
     fn new(db: Option<MusicDb>, cache_path: Option<PathBuf>) -> Self {
         let art_queue = Arc::new(ArtQueue {
-            jobs: Mutex::new(Vec::new()),
+            jobs: Mutex::new((Vec::new(), false)),
             cv: Condvar::new(),
         });
         let (tx, rx) = channel();
@@ -200,7 +251,9 @@ impl AppState {
             detail_model: Rc::new(VecModel::default()),
             album_model: Rc::new(VecModel::default()),
             viz_model: Rc::new(VecModel::from(
-                (0..24).map(|_| VisualizerBand { level: 0.0 }).collect::<Vec<_>>(),
+                (0..24)
+                    .map(|_| VisualizerBand { level: 0.0 })
+                    .collect::<Vec<_>>(),
             )),
             queue_model: Rc::new(VecModel::default()),
             queue_dirty: false,
@@ -213,6 +266,7 @@ impl AppState {
             art_rx: rx,
             big_requested: -1,
             scan_rx: None,
+            scan_pending: false,
             sort: SortOption::TitleAsc,
             search_query: String::new(),
             favorites_only: false,
@@ -220,6 +274,10 @@ impl AppState {
             current_playlist_id: None,
             picker_song_id: None,
             current_song_id: -1,
+            current_song_resolved: false,
+            current_song_actions_available: false,
+            current_external_key: String::new(),
+            pending_delete: HashMap::new(),
             repeat_mode: RepeatMode::Off,
             playback_speed: 1.0,
             shuffle_enabled: false,
@@ -227,6 +285,7 @@ impl AppState {
             scan_done: false,
             restore_attempted: false,
             eq_bands_model: Rc::new(VecModel::default()),
+            eq_preset_names: Vec::new(),
             eq_refresh_at: None,
             back_seq: 0,
         }
@@ -255,11 +314,13 @@ impl AppState {
         };
         let queue = Arc::clone(&self.art_queue);
         let mut jobs = queue.jobs.lock().unwrap();
-        jobs.push(job);
-        while jobs.len() > QUEUE_CAP {
-            let old = jobs.remove(0);
+        jobs.0.push(job);
+        while jobs.0.len() > QUEUE_CAP {
+            let old = jobs.0.remove(0);
             if !old.big {
                 self.art_pending.remove(&old.song_id);
+            } else if self.big_requested == old.song_id {
+                self.big_requested = -1;
             }
         }
         drop(jobs);
@@ -267,7 +328,8 @@ impl AppState {
     }
 
     fn request_cover(&mut self, song_id: i64) {
-        if self.art_cache.contains_key(&song_id)
+        if self.song_by_id(song_id).is_none()
+            || self.art_cache.contains_key(&song_id)
             || self.art_missing.contains(&song_id)
             || self.art_pending.contains(&song_id)
         {
@@ -288,10 +350,24 @@ impl AppState {
         }
     }
 
-    fn apply_cover_results(&mut self, ui: &AppWindow, results: Vec<ArtResult>) {
+    fn apply_cover_results(&mut self, ui: &AppWindow, mut results: Vec<ArtResult>) {
+        // Ein alter BIG-Job darf nach apply_songs kein fremdes Cover in die UI malen.
+        if !self.current_song_resolved {
+            results.retain(|(_, big, _)| !big);
+        }
         let mut fresh: HashMap<i64, SharedPixelBuffer<Rgba8Pixel>> = HashMap::new();
         for (id, big, data) in results {
             if big {
+                if id != self.current_song_id {
+                    if self.big_requested == id {
+                        self.big_requested = -1;
+                    }
+                } else if data.is_none() {
+                    self.art_missing.insert(id);
+                    if self.big_requested == id {
+                        self.big_requested = -1;
+                    }
+                }
                 if id == self.current_song_id {
                     if let Some((w, h, px)) = data {
                         ui.set_current_cover(Image::from_rgba8(to_buffer(w, h, &px)));
@@ -316,22 +392,29 @@ impl AppState {
             return;
         }
         for m in [&self.songs_model, &self.fav_model, &self.detail_model] {
-            patch_rows(m, |r| match fresh.get(&(r.id as i64)) {
-                Some(buf) if !r.has_cover => {
-                    r.cover = Image::from_rgba8(buf.clone());
-                    r.has_cover = true;
-                    true
+            patch_rows(m, |r| {
+                let Some(id) = parse_id(r.id.as_str()) else {
+                    return false;
+                };
+                match fresh.get(&id) {
+                    Some(buf) if !r.has_cover => {
+                        r.cover = Image::from_rgba8(buf.clone());
+                        r.has_cover = true;
+                        true
+                    }
+                    _ => false,
                 }
-                _ => false,
             });
         }
         for i in 0..self.album_model.row_count() {
             if let Some(mut a) = self.album_model.row_data(i) {
                 if !a.has_cover {
-                    if let Some(buf) = fresh.get(&(a.cover_song_id as i64)) {
-                        a.cover = Image::from_rgba8(buf.clone());
-                        a.has_cover = true;
-                        self.album_model.set_row_data(i, a);
+                    if let Some(cover_id) = parse_id(a.cover_song_id.as_str()) {
+                        if let Some(buf) = fresh.get(&cover_id) {
+                            a.cover = Image::from_rgba8(buf.clone());
+                            a.has_cover = true;
+                            self.album_model.set_row_data(i, a);
+                        }
                     }
                 }
             }
@@ -343,7 +426,7 @@ impl AppState {
     fn item(&self, s: &Song) -> SongItem {
         let (cover, has_cover) = self.cached_cover(s.id);
         SongItem {
-            id: s.id as i32,
+            id: id_str(s.id),
             title: SharedString::from(&s.title),
             artist: SharedString::from(&s.artist),
             album: SharedString::from(&s.album),
@@ -369,6 +452,23 @@ impl AppState {
 
     fn song_by_id(&self, id: i64) -> Option<&Song> {
         self.song_index.get(&id).map(|&i| &self.all_songs[i])
+    }
+
+    fn song_action_allowed(&self, song_id: i64, from_current_song: bool) -> bool {
+        self.song_by_id(song_id).is_some()
+            && (!from_current_song || self.current_song_actions_available)
+    }
+
+    fn clear_current_song_fallback(&mut self, ui: &AppWindow) {
+        self.current_song_resolved = false;
+        self.current_song_actions_available = false;
+        self.big_requested = -1;
+        ui.set_current_song_resolved(false);
+        ui.set_current_cover(Image::default());
+        ui.set_current_has_cover(false);
+        ui.set_current_format(SharedString::default());
+        ui.set_current_is_favorite(false);
+        ui.set_current_song_id(SharedString::default());
     }
 
     fn refresh_favorites(&mut self, ui: &AppWindow) {
@@ -402,8 +502,12 @@ impl AppState {
     /// Queue-Snapshot aus dem MediaController ziehen und ins Modell schieben.
     fn refresh_queue(&mut self, _ui: &AppWindow) {
         self.queue_dirty = false;
-        let Some(json) = android_bridge::get_queue_json() else { return };
-        let Ok(entries) = serde_json::from_str::<Vec<QueueEntry>>(&json) else { return };
+        let Some(json) = android_bridge::get_queue_json() else {
+            return;
+        };
+        let Ok(entries) = serde_json::from_str::<Vec<QueueEntry>>(&json) else {
+            return;
+        };
         let items: Vec<QueueItem> = entries
             .into_iter()
             .map(|q| QueueItem {
@@ -421,7 +525,7 @@ impl AppState {
         let favs = &self.favorite_ids;
         for m in [&self.songs_model, &self.detail_model] {
             patch_rows(m, |r| {
-                let f = favs.contains(&(r.id as i64));
+                let f = parse_id(r.id.as_str()).is_some_and(|id| favs.contains(&id));
                 if r.is_favorite != f {
                     r.is_favorite = f;
                     true
@@ -437,7 +541,7 @@ impl AppState {
             .playlists
             .iter()
             .map(|p| PlaylistItem {
-                id: p.id as i32,
+                id: id_str(p.id),
                 name: SharedString::from(&p.name),
                 song_count: p.song_ids.len() as i32,
             })
@@ -461,7 +565,7 @@ impl AppState {
                     name: SharedString::from(&a.name),
                     artist: SharedString::from(&a.artist),
                     song_count: a.songs.len() as i32,
-                    cover_song_id: a.cover_song_id as i32,
+                    cover_song_id: id_str(a.cover_song_id),
                     cover,
                     has_cover,
                 }
@@ -503,9 +607,43 @@ impl AppState {
         ui.set_detail_mode(mode);
     }
 
+    fn apply_current_library_song(&mut self, ui: &AppWindow, song_id: i64) -> bool {
+        let Some(song) = self.song_by_id(song_id).cloned() else {
+            self.clear_current_song_fallback(ui);
+            return false;
+        };
+        let (cover, has_cover) = self.cached_cover(song.id);
+        ui.set_has_current_song(true);
+        ui.set_current_song_id(id_str(song.id));
+        ui.set_current_title(SharedString::from(&song.title));
+        ui.set_current_artist(SharedString::from(&song.artist));
+        self.current_song_actions_available = true;
+        ui.set_current_song_resolved(true);
+        ui.set_current_album(SharedString::from(&song.album));
+        ui.set_current_format(SharedString::from(song.format_label()));
+        ui.set_current_is_favorite(self.favorite_ids.contains(&song.id));
+        // Vorschau aus dem Cache, hochauflösendes Cover wird nachgeladen
+        ui.set_current_cover(cover);
+        ui.set_current_has_cover(has_cover);
+        if self.big_requested != song.id {
+            self.big_requested = song.id;
+            self.push_job(song.id, BIG_ART_PX, true);
+        }
+        self.current_song_resolved = true;
+        true
+    }
+
     // ---------- Scan ----------
 
     fn apply_songs(&mut self, ui: &AppWindow, songs: Vec<Song>) {
+        // Nur Bibliotheks-Songs invalidieren. Externe ACTION_VIEW-Wiedergabe
+        // hat keine Bibliotheks-ID und muss bei einem Rescan unverändert bleiben.
+        if self.current_song_id >= 0 {
+            self.current_song_resolved = false;
+            self.current_song_actions_available = false;
+            self.big_requested = -1;
+            ui.set_current_song_resolved(false);
+        }
         self.all_songs = prepare_songs(songs);
         self.song_index = self
             .all_songs
@@ -524,6 +662,12 @@ impl AppState {
         self.reload_db_data();
         self.rebuild_collections(ui);
         self.refresh_song_lists(ui);
+
+        // Falls Musik schon vor Scan-Ende lief (Start ohne Cache / Warm-Start),
+        // den aktuellen Song jetzt sofort in Mini-Player & Overlay auflösen.
+        if self.current_song_id >= 0 && !self.current_song_resolved {
+            self.apply_current_library_song(ui, self.current_song_id);
+        }
 
         // Persistierte Queue einmalig wiederherstellen (nach erstem Bibliotheks-Stand,
         // egal ob aus Cache oder Scan; restoreQueueIfEmpty spielt nicht automatisch)
@@ -546,6 +690,9 @@ impl AppState {
 
     fn start_scan(&mut self, ui: &AppWindow) {
         if self.scan_rx.is_some() {
+            // Ein Delete/Refresh während des Scans darf nicht vom älteren
+            // Snapshot überschrieben werden: genau einen frischen Scan nachziehen.
+            self.scan_pending = true;
             return;
         }
         ui.set_is_scanning(true);
@@ -558,16 +705,42 @@ impl AppState {
 
     fn poll_scan(&mut self, ui: &AppWindow) {
         let Some(rx) = &self.scan_rx else { return };
-        if let Ok(songs) = rx.try_recv() {
-            self.scan_rx = None;
-            self.scan_done = true;
-            if let Some(path) = &self.cache_path {
-                if let Ok(json) = serde_json::to_string(&songs) {
-                    let _ = std::fs::write(path, json);
+        match rx.try_recv() {
+            Ok(songs) => {
+                self.scan_rx = None;
+                if self.scan_pending {
+                    // Der laufende Scan kann einen Delete/Refresh noch nicht sehen.
+                    // Weder UI noch Cache mit diesem stale Snapshot überschreiben;
+                    // sofort der gebündelte Folge-Scan liefert den maßgeblichen Stand.
+                    self.scan_pending = false;
+                    self.start_scan(ui);
+                    return;
                 }
+                self.scan_done = true;
+                if let Some(path) = &self.cache_path {
+                    if let Ok(json) = serde_json::to_string(&songs) {
+                        let _ = std::fs::write(path, json);
+                    }
+                }
+                self.apply_songs(ui, songs);
+                ui.set_is_scanning(false);
             }
-            self.apply_songs(ui, songs);
-            ui.set_is_scanning(false);
+            Err(TryRecvError::Disconnected) => {
+                // Pannt der Scan-Thread vor dem Senden, darf er die Queue nicht
+                // dauerhaft blockieren. Ein währenddessen angeforderter Folge-Scan
+                // wird genau einmal nachgezogen; danach gilt wieder die normale
+                // Panik-Abbruchbedingung.
+                self.scan_rx = None;
+                let retry_pending = self.scan_pending;
+                self.scan_pending = false;
+                if retry_pending {
+                    self.start_scan(ui);
+                } else {
+                    ui.set_is_scanning(false);
+                }
+                log::error!("MediaStore-Scan-Thread wurde ohne Ergebnis beendet");
+            }
+            Err(TryRecvError::Empty) => {}
         }
     }
 
@@ -579,8 +752,9 @@ impl AppState {
     /// aktualisiert, damit laufende Slider-Animationen weiterlaufen statt
     /// neu zu starten. Nur bei abweichender Zeilenzahl (erstmaliger Aufbau,
     /// anderer EQ) greift der einmalige set_vec-Fallback.
-    fn refresh_eq(&self, ui: &AppWindow) {
+    fn refresh_eq(&mut self, ui: &AppWindow) {
         let eq = android_bridge::get_equalizer_state();
+        self.eq_preset_names = eq.presets.clone();
         ui.set_eq_available(eq.available);
         ui.set_eq_enabled(eq.enabled);
         ui.set_eq_min_mb(eq.min_band_level_mb);
@@ -588,7 +762,10 @@ impl AppState {
         ui.set_bass_boost_available(eq.bass_boost_available);
         ui.set_bass_boost_strength(eq.bass_boost_strength);
         ui.set_eq_presets(ModelRc::new(VecModel::from(
-            eq.presets.iter().map(|p| SharedString::from(p.as_str())).collect::<Vec<_>>(),
+            eq.presets
+                .iter()
+                .map(|p| SharedString::from(p.as_str()))
+                .collect::<Vec<_>>(),
         )));
         ui.set_eq_preset_count(eq.presets.len() as i32);
         ui.set_eq_selected_preset(eq.selected_preset_index);
@@ -686,19 +863,17 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
     // um bzw. übersetzt, ohne dass ein Element neu gebaut wird.
     {
         let s = state.borrow();
-        let accent_idx = s
-            .db
-            .as_ref()
-            .and_then(|db| db.get_setting("accent"))
-            .and_then(|v| v.parse::<i32>().ok())
-            .unwrap_or(0);
+        let accent_idx =
+            s.db.as_ref()
+                .and_then(|db| db.get_setting("accent"))
+                .and_then(|v| v.parse::<i32>().ok())
+                .unwrap_or(0);
         apply_accent(&ui, accent_idx);
-        let language = s
-            .db
-            .as_ref()
-            .and_then(|db| db.get_setting("language"))
-            .and_then(|v| v.parse::<i32>().ok())
-            .unwrap_or(0);
+        let language =
+            s.db.as_ref()
+                .and_then(|db| db.get_setting("language"))
+                .and_then(|v| v.parse::<i32>().ok())
+                .unwrap_or(0);
         ui.global::<I18n>().set_language(language);
     }
 
@@ -730,14 +905,28 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
         });
     }
 
-    // Native Track-Entfernung: URI des aktuellen Songs an Kotlin reichen —
-    // der System-Dialog übernimmt die eigentliche Bestätigung.
+    // Native Track-Entfernung: beliebigen gewählten Song (über Mülleimer in SongRow)
+    // vormerken, damit nach Bestätigung genau diese ID aus Queue & SQLite entfernt wird.
     {
         let st = Rc::clone(&state);
-        ui.on_delete_current_track(move || {
-            if let Ok(s) = st.try_borrow() {
-                if let Some(song) = s.song_by_id(s.current_song_id) {
-                    android_bridge::request_delete_track(&song.content_uri);
+        ui.on_delete_track(move |song_id| {
+            let Some(id) = parse_id(song_id.as_str()) else {
+                return;
+            };
+            if let Ok(mut s) = st.try_borrow_mut() {
+                if let Some(song) = s.song_by_id(id).cloned() {
+                    let request_id = next_delete_request_id();
+                    if android_bridge::request_delete_track(&song.content_uri, request_id, song.id) {
+                        s.pending_delete.insert(
+                            request_id,
+                            PendingDelete {
+                                request_id,
+                                song_id: song.id,
+                            },
+                        );
+                    } else {
+                        log::error!("Delete-Request {} konnte nicht an Kotlin übergeben werden", request_id);
+                    }
                 }
             }
         });
@@ -787,6 +976,7 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
 
     let has_perm = android_bridge::has_audio_permission();
     ui.set_has_permission(has_perm);
+    ui.set_has_system_delete_dialog(android_bridge::has_system_delete_dialog());
 
     if has_perm {
         let mut s = state.borrow_mut();
@@ -818,7 +1008,11 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
         let st = Rc::clone(&state);
         ui.on_request_cover(move |id| {
             if let Ok(mut s) = st.try_borrow_mut() {
-                s.request_cover(id as i64);
+                if let Some(id) = parse_id(id.as_str()) {
+                    if s.song_by_id(id).is_some() {
+                        s.request_cover(id);
+                    }
+                }
             }
         });
     }
@@ -932,9 +1126,12 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
         let ui_weak = ui.as_weak();
         let st = Rc::clone(&state);
         ui.on_open_playlist(move |pl_id| {
+            let Some(pl_id) = parse_id(pl_id.as_str()) else {
+                return;
+            };
             if let Some(ui) = ui_weak.upgrade() {
                 let mut s = st.borrow_mut();
-                if let Some(pl) = s.playlists.iter().find(|p| p.id == pl_id as i64).cloned() {
+                if let Some(pl) = s.playlists.iter().find(|p| p.id == pl_id).cloned() {
                     let songs: Vec<Song> = pl
                         .song_ids
                         .iter()
@@ -951,13 +1148,16 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
     {
         let st = Rc::clone(&state);
         ui.on_play_song_from_list(move |song_id, list_kind| {
+            let Some(song_id) = parse_id(song_id.as_str()) else {
+                return;
+            };
             let s = st.borrow();
             let list = match list_kind {
                 1 => &s.detail_songs,
                 2 => &s.favorite_songs,
                 _ => &s.visible_songs,
             };
-            if let Some(idx) = list.iter().position(|x| x.id == song_id as i64) {
+            if let Some(idx) = list.iter().position(|x| x.id == song_id) {
                 android_bridge::play_queue(list, idx, 0);
             }
         });
@@ -971,9 +1171,9 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
             }
         });
     }
-    ui.on_toggle_play_pause(|| android_bridge::toggle_play_pause());
-    ui.on_play_next(|| android_bridge::play_next());
-    ui.on_play_previous(|| android_bridge::play_previous());
+    ui.on_toggle_play_pause(android_bridge::toggle_play_pause);
+    ui.on_play_next(android_bridge::play_next);
+    ui.on_play_previous(android_bridge::play_previous);
     ui.on_seek_to(|pos| android_bridge::seek_to(pos as i64));
     {
         let ui_weak = ui.as_weak();
@@ -1030,10 +1230,20 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
         let ui_weak = ui.as_weak();
         let st = Rc::clone(&state);
         ui.on_toggle_favorite(move |song_id| {
+            let Some(song_id) = parse_id(song_id.as_str()) else {
+                return;
+            };
+            let from_current_song = {
+                let s = st.borrow();
+                s.current_song_actions_available && s.current_song_id == song_id
+            };
             if let Some(ui) = ui_weak.upgrade() {
                 let mut s = st.borrow_mut();
+                if !s.song_action_allowed(song_id, from_current_song) {
+                    return;
+                }
                 if let Some(db) = &s.db {
-                    let _ = db.toggle_favorite(song_id as i64);
+                    let _ = db.toggle_favorite(song_id);
                 }
                 s.reload_db_data();
                 if s.favorites_only {
@@ -1042,7 +1252,7 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
                     s.refresh_favorites(&ui);
                 }
                 s.sync_favorite_flags();
-                if s.current_song_id == song_id as i64 {
+                if s.current_song_id == song_id {
                     ui.set_current_is_favorite(s.favorite_ids.contains(&s.current_song_id));
                 }
             }
@@ -1052,8 +1262,19 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
         let ui_weak = ui.as_weak();
         let st = Rc::clone(&state);
         ui.on_open_playlist_picker(move |song_id| {
+            let Some(song_id) = parse_id(song_id.as_str()) else {
+                return;
+            };
+            let from_current_song = {
+                let s = st.borrow();
+                s.current_song_actions_available && s.current_song_id == song_id
+            };
             if let Some(ui) = ui_weak.upgrade() {
-                st.borrow_mut().picker_song_id = Some(song_id as i64);
+                let mut s = st.borrow_mut();
+                if !s.song_action_allowed(song_id, from_current_song) {
+                    return;
+                }
+                s.picker_song_id = Some(song_id);
                 ui.set_show_playlist_picker(true);
             }
         });
@@ -1076,11 +1297,17 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
         let ui_weak = ui.as_weak();
         let st = Rc::clone(&state);
         ui.on_add_to_playlist(move |pl_id| {
+            let Some(pl_id) = parse_id(pl_id.as_str()) else {
+                return;
+            };
             if let Some(ui) = ui_weak.upgrade() {
                 let mut s = st.borrow_mut();
                 if let Some(song_id) = s.picker_song_id {
+                    if s.song_by_id(song_id).is_none() {
+                        return;
+                    }
                     if let Some(db) = &s.db {
-                        let _ = db.add_song_to_playlist(pl_id as i64, song_id);
+                        let _ = db.add_song_to_playlist(pl_id, song_id);
                     }
                     s.reload_db_data();
                     s.refresh_playlists(&ui);
@@ -1092,17 +1319,22 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
         let ui_weak = ui.as_weak();
         let st = Rc::clone(&state);
         ui.on_remove_from_current_playlist(move |song_id| {
+            let Some(song_id) = parse_id(song_id.as_str()) else {
+                return;
+            };
             if let Some(ui) = ui_weak.upgrade() {
                 let mut s = st.borrow_mut();
                 if let Some(pl_id) = s.current_playlist_id {
-                    if let Some(db) = &s.db {
-                        let _ = db.remove_song_from_playlist(pl_id, song_id as i64);
+                    if s.song_by_id(song_id).is_some() {
+                        if let Some(db) = &s.db {
+                            let _ = db.remove_song_from_playlist(pl_id, song_id);
+                        }
+                        s.reload_db_data();
+                        s.detail_songs.retain(|x| x.id != song_id);
+                        let items = s.items(&s.detail_songs);
+                        s.detail_model.set_vec(items);
+                        s.refresh_playlists(&ui);
                     }
-                    s.reload_db_data();
-                    s.detail_songs.retain(|x| x.id != song_id as i64);
-                    let items = s.items(&s.detail_songs);
-                    s.detail_model.set_vec(items);
-                    s.refresh_playlists(&ui);
                 }
             }
         });
@@ -1111,10 +1343,13 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
         let ui_weak = ui.as_weak();
         let st = Rc::clone(&state);
         ui.on_delete_playlist(move |pl_id| {
+            let Some(pl_id) = parse_id(pl_id.as_str()) else {
+                return;
+            };
             if let Some(ui) = ui_weak.upgrade() {
                 let mut s = st.borrow_mut();
                 if let Some(db) = &s.db {
-                    let _ = db.delete_playlist(pl_id as i64);
+                    let _ = db.delete_playlist(pl_id);
                 }
                 s.reload_db_data();
                 s.refresh_playlists(&ui);
@@ -1124,12 +1359,14 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
 
     // Sleep Timer — Enforcement im Kotlin-SleepTimerController (PlaybackService):
     // Der Countdown läuft damit weiter, auch wenn die Activity (und damit der
-    // Slint-Event-Loop) bereits zerstört ist. Das UI-Label wird aus dem Snapshot gezogen.
+    // Slint-Event-Loop) bereits zerstört ist. Modus-Labels („Track-Ende“/„Aus“)
+    // leitet die UI ausschließlich per I18n aus sleep_timer_mode ab.
     {
         let ui_weak = ui.as_weak();
         ui.on_start_sleep_countdown(move |minutes| {
             if let Some(ui) = ui_weak.upgrade() {
                 android_bridge::start_sleep_countdown(minutes);
+                ui.set_sleep_timer_mode(1);
                 ui.set_sleep_timer_active(true);
                 ui.set_sleep_timer_label(SharedString::from(format!("{minutes}:00")));
             }
@@ -1140,8 +1377,8 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
         ui.on_start_sleep_end_of_track(move || {
             if let Some(ui) = ui_weak.upgrade() {
                 android_bridge::start_sleep_end_of_track();
+                ui.set_sleep_timer_mode(2);
                 ui.set_sleep_timer_active(true);
-                ui.set_sleep_timer_label(SharedString::from("Track-Ende"));
             }
         });
     }
@@ -1150,22 +1387,22 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
         ui.on_cancel_sleep_timer(move || {
             if let Some(ui) = ui_weak.upgrade() {
                 android_bridge::cancel_sleep_timer();
+                ui.set_sleep_timer_mode(0);
                 ui.set_sleep_timer_active(false);
-                ui.set_sleep_timer_label(SharedString::from("Aus"));
+                ui.set_sleep_timer_label(SharedString::default());
             }
         });
     }
 
     // Equalizer: Der Refresh läuft zentral über AppState::refresh_eq —
     // er liest den Kotlin-Zustand und schreibt die Bänder IN-PLACE in das
-    // beim UI-Setup gebundene Model (kein ModelRc-Austausch, damit laufende
-    // Slider-Animationen nicht neu starten).
+    // beim UI-Setup gebundene Model.
     {
         let ui_weak = ui.as_weak();
         let st = Rc::clone(&state);
         ui.on_open_equalizer(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            if let Ok(s) = st.try_borrow() {
+            if let Ok(mut s) = st.try_borrow_mut() {
                 s.refresh_eq(&ui);
             }
         });
@@ -1189,10 +1426,9 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
         ui.on_set_eq_band(move |idx, mb| {
             android_bridge::set_eq_band(idx, mb);
             let Some(ui) = ui_weak.upgrade() else { return };
-            let Ok(mut s) = st.try_borrow_mut() else { return };
-            // Optimistisch: Band-Zeile sofort in-place auf den neuen Pegel
-            // heben (freq_label der bestehenden Zeile bleibt unverändert) —
-            // der Slider springt so nicht auf den alten Kotlin-Wert zurück.
+            let Ok(mut s) = st.try_borrow_mut() else {
+                return;
+            };
             let row = idx.max(0) as usize;
             if let Some(band) = s.eq_bands_model.row_data(row) {
                 s.eq_bands_model.set_row_data(
@@ -1204,31 +1440,44 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
                     },
                 );
             }
-            // Preset-Chip: Eine manuelle Band-Änderung hebt die Preset-Wahl
-            // auf. preset_name leeren — der Chip zeigt darüber seinen
-            // I18n.eq-custom-Fallback ("Eigene"/"Custom"), der Label-String
-            // lebt nur in der Slint-I18n-Global (keine Duplikation in Rust).
             ui.set_eq_selected_preset(-1);
             ui.set_eq_preset_name(SharedString::from(""));
             s.eq_refresh_at = Some(Instant::now() + EQ_REFRESH_DELAY);
         });
     }
     {
+        let ui_weak = ui.as_weak();
         let st = Rc::clone(&state);
         ui.on_select_eq_preset(move |idx| {
+            android_bridge::set_eq_preset(idx);
+            let Some(ui) = ui_weak.upgrade() else { return };
             if let Ok(mut s) = st.try_borrow_mut() {
+                // Optimistisch sofort anzeigen; autoritative Band-Werte folgen nach EQ_REFRESH_DELAY.
+                ui.set_eq_selected_preset(idx);
+                let name = if idx >= 0 {
+                    s.eq_preset_names
+                        .get(idx as usize)
+                        .cloned()
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                ui.set_eq_preset_name(SharedString::from(name));
                 s.eq_refresh_at = Some(Instant::now() + EQ_REFRESH_DELAY);
             }
-            android_bridge::set_eq_preset(idx);
         });
     }
     {
+        let ui_weak = ui.as_weak();
         let st = Rc::clone(&state);
         ui.on_set_bass_boost(move |strength| {
+            android_bridge::set_bass_boost(strength);
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_bass_boost_strength(strength);
+            }
             if let Ok(mut s) = st.try_borrow_mut() {
                 s.eq_refresh_at = Some(Instant::now() + EQ_REFRESH_DELAY);
             }
-            android_bridge::set_bass_boost(strength);
         });
     }
 
@@ -1242,7 +1491,9 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
             Duration::from_millis(60),
             move || {
                 let Some(ui) = ui_weak.upgrade() else { return };
-                let Ok(mut s) = st.try_borrow_mut() else { return };
+                let Ok(mut s) = st.try_borrow_mut() else {
+                    return;
+                };
                 // Back-Taste: Kotlin konsumiert den Key nur und zählt — hier
                 // entscheidet die UI-Kette, was "zurück" gerade bedeutet
                 // (oberstes Modal/Detail schließen, unterste Ebene beendet).
@@ -1276,15 +1527,24 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
             Duration::from_millis(250),
             move || {
                 let Some(ui) = ui_weak.upgrade() else { return };
-                let Ok(mut s) = st.try_borrow_mut() else { return };
+                let Ok(mut s) = st.try_borrow_mut() else {
+                    return;
+                };
 
-                // 0. Native Delete: vom System-Dialog bestätigte Löschung —
-                // toten Queue-Slot entfernen (Media3 rückt automatisch zum
-                // nächsten Item) + Bibliothek neu scannen
-                if android_bridge::peek_delete_result() {
-                    android_bridge::clear_delete_result();
-                    android_bridge::remove_current_queue_item();
-                    s.start_scan(&ui);
+                // 0. Native Delete: Erfolg und Abbruch werden anhand von Request-ID
+                // und Song-ID abgeglichen. So kann ein späterer Songwechsel oder ein
+                // überlappender Request niemals den falschen Queue-Slot entfernen.
+                while let Some(result) = android_bridge::take_delete_result() {
+                    if apply_delete_result(&mut s, result) {
+                        let del_id = result.song_id;
+                        android_bridge::remove_queue_items_by_song_id(del_id);
+                        if let Some(db) = &s.db {
+                            if let Err(err) = db.purge_song(del_id) {
+                                log::error!("purge_song({del_id}) fehlgeschlagen: {err}");
+                            }
+                        }
+                        s.start_scan(&ui);
+                    }
                 }
 
                 // 0.5 Queue-View offen: nach Mutation (dirty) oder ~1 s frisch ziehen
@@ -1302,11 +1562,7 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
                     s.start_scan(&ui);
                 }
 
-                // 1.5 EQ-Healing: Nach einer EQ-Mutation (Band/Preset/Enable/
-                // Bass, siehe Callbacks oben) einmalig autoritativ nachziehen.
-                // Kotlin mutiert async über den Main-Handler — eine abgelaufene
-                // Frist heißt: der Slate ist eingespielt, refresh_eq liest jetzt
-                // gesetzte Werte und schreibt die Bänder in-place ins Model.
+                // 1.5 EQ-Healing: Nach einer EQ-Mutation einmalig autoritativ nachziehen.
                 if let Some(at) = s.eq_refresh_at {
                     if at <= Instant::now() {
                         s.eq_refresh_at = None;
@@ -1314,35 +1570,38 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
                     }
                 }
 
-                // 2. External ACTION_VIEW URI — erst verwerten, wenn die Bibliothek
-                //    bereit ist; ohne Treffer NACH Scan-Ende als Einzeldatei spielen
-                //    statt die URI still zu verwerfen
+                // 2. External ACTION_VIEW URI — auch ohne Audio-Permission sofort spielbar
+                //    (Intent trägt temporäre URI-Freigabe); mit Permission erst Bibliotheks-
+                //    Treffer prüfen, nach Scan-Ende sonst als Einzeldatei starten.
                 if let Some(uri) = android_bridge::peek_pending_external_audio_uri() {
                     if let Some(idx) = s.all_songs.iter().position(|x| x.content_uri == uri) {
                         android_bridge::play_queue(&s.all_songs, idx, 0);
                         android_bridge::clear_pending_external_audio_uri();
-                    } else if s.scan_done {
+                    } else if s.scan_done || !ui.get_has_permission() {
                         android_bridge::play_external_uri(&uri);
                         android_bridge::clear_pending_external_audio_uri();
                     }
                 }
 
                 // 3. Playback snapshot sync
-                // (Track-Ende-Pause übernimmt der PlaybackService über consumeEndOfTrackIfActive)
                 if let Some(snap) = android_bridge::get_playback_snapshot() {
                     let prev_song_id = s.current_song_id;
                     ui.set_is_playing(snap.is_playing);
                     ui.set_position_ms(snap.position_ms as f32);
                     ui.set_duration_ms(snap.duration_ms.max(1) as f32);
-                    // Seek-Bar nur beschreiben, wenn kein Griff aktiv ist
                     if !ui.get_seeking() {
                         ui.set_slider_pos(snap.position_ms as f32);
                     }
                     ui.set_position_text(SharedString::from(format_duration_ms(snap.position_ms)));
                     ui.set_duration_text(SharedString::from(format_duration_ms(snap.duration_ms)));
-                    // Echo-Unterdrückung: frisch kommandierte Toggle-Werte nicht vom
-                    // (verzögerten) Snapshot zurücküberschreiben, sonst kann ein
-                    // Double-Tap den Endzustand invertieren
+
+                    // EQ-Header-Status aus dem Snapshot übernehmen (außerhalb des Healing-Fensters),
+                    // damit der EQ-Chip ab App-Start synchron zum aktiven Service-Zustand ist.
+                    if s.eq_refresh_at.is_none() {
+                        ui.set_eq_available(snap.eq_available);
+                        ui.set_eq_enabled(snap.eq_enabled);
+                    }
+
                     if s.toggle_hold_until
                         .is_none_or(|t| t.elapsed() >= Duration::from_millis(600))
                     {
@@ -1354,7 +1613,7 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
                         ui.set_playback_speed(snap.playback_speed);
                     }
 
-                    // Sleep-Timer-Label autoritativ aus dem Kotlin-Controller
+                    // Sleep-Timer-Modus autoritativ aus dem Kotlin-Controller
                     // (0 = aus, 1 = Countdown, 2 = Track-Ende)
                     match snap.sleep_timer_mode {
                         1 => {
@@ -1377,24 +1636,70 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
                         }
                     }
 
-                    if snap.current_song_id != prev_song_id {
-                        s.current_song_id = snap.current_song_id;
-                        ui.set_current_song_id(snap.current_song_id as i32);
-                        if let Some(song) = s.song_by_id(snap.current_song_id).cloned() {
-                            let (cover, has_cover) = s.cached_cover(song.id);
-                            ui.set_has_current_song(true);
-                            ui.set_current_title(SharedString::from(&song.title));
-                            ui.set_current_artist(SharedString::from(&song.artist));
-                            ui.set_current_album(SharedString::from(&song.album));
-                            ui.set_current_format(SharedString::from(song.format_label()));
-                            ui.set_current_is_favorite(s.favorite_ids.contains(&song.id));
-                            // Vorschau aus dem Cache, hochauflösendes Cover wird nachgeladen
-                            ui.set_current_cover(cover);
-                            ui.set_current_has_cover(has_cover);
-                            if s.big_requested != song.id {
-                                s.big_requested = song.id;
-                                s.push_job(song.id, BIG_ART_PX, true);
+                    if !snap.has_current_item {
+                        // Queue geleert: Mini-Player & Now-Playing sauber zurücksetzen
+                        if s.current_song_id != -1 || ui.get_has_current_song() {
+                            s.current_song_id = -1;
+                            s.current_song_resolved = false;
+                            s.current_song_actions_available = false;
+                            ui.set_current_song_resolved(false);
+                            s.current_external_key.clear();
+                            s.big_requested = -1;
+                            ui.set_has_current_song(false);
+                            ui.set_current_song_id(SharedString::default());
+                            ui.set_show_now_playing(false);
+                        }
+                    } else if snap.current_song_id >= 0 {
+                        if snap.current_song_id != prev_song_id || !s.current_song_resolved {
+                            s.current_song_id = snap.current_song_id;
+                            s.current_external_key.clear();
+                            if !s.apply_current_library_song(&ui, snap.current_song_id)
+                                && !snap.current_title.is_empty()
+                            {
+                                // Übergangs-Anzeige, solange der erste Scan noch läuft;
+                                // apply_songs löst nach Scan-Ende vollständig auf.
+                                s.big_requested = -1;
+                                ui.set_has_current_song(true);
+                                ui.set_current_song_id(id_str(snap.current_song_id));
+                                ui.set_current_title(SharedString::from(&snap.current_title));
+                                ui.set_current_artist(SharedString::from(&snap.current_artist));
+                                ui.set_current_album(SharedString::from(&snap.current_album));
+                                ui.set_current_format(SharedString::from("AUDIO"));
+                                ui.set_current_is_favorite(false);
+                                ui.set_current_cover(Image::default());
+                                ui.set_current_has_cover(false);
                             }
+                        }
+                    } else {
+                        // Externe ACTION_VIEW-Datei (kein Bibliotheks-Song, ID = -1)
+                        let ext_key = format!(
+                            "{}|{}|{}",
+                            snap.current_title, snap.current_artist, snap.current_album
+                        );
+                        if s.current_song_id != -1
+                            || s.current_external_key != ext_key
+                            || !ui.get_has_current_song()
+                        {
+                            s.current_song_id = -1;
+                            s.current_song_resolved = false;
+                            s.current_song_actions_available = false;
+                            ui.set_current_song_resolved(false);
+                            s.current_external_key = ext_key;
+                            s.big_requested = -1;
+                            ui.set_has_current_song(true);
+                            ui.set_current_song_id(SharedString::default());
+                            let title = if snap.current_title.is_empty() {
+                                "Externe Datei"
+                            } else {
+                                snap.current_title.as_str()
+                            };
+                            ui.set_current_title(SharedString::from(title));
+                            ui.set_current_artist(SharedString::from(&snap.current_artist));
+                            ui.set_current_album(SharedString::from(&snap.current_album));
+                            ui.set_current_format(SharedString::from("AUDIO"));
+                            ui.set_current_is_favorite(false);
+                            ui.set_current_cover(Image::default());
+                            ui.set_current_has_cover(false);
                         }
                     }
                 }
@@ -1403,10 +1708,8 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
     }
 
     // Visualizer: 33-ms-Timer schiebt die 24 Bandpegel in-place in das
-    // VecModel (set_row_data), damit die Slint-seitigen animate-Heights
-    // weiterticken statt neu zu starten. JNI wird nur gepullt, wenn das
-    // Overlay offen UND Wiedergabe läuft; sonst fallen die Balken sanft
-    // gegen 0 (Decay, kein JNI, kein Akkuverbrauch).
+    // VecModel (set_row_data). Im Ruhezustand werden bereits auf 0.0 abgefallene
+    // Bänder NICHT mehr geschrieben, um Dauer-Redraws und Akku-Drain zu vermeiden.
     let viz_timer = slint::Timer::default();
     {
         let ui_weak = ui.as_weak();
@@ -1422,15 +1725,21 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
                 if ui.get_show_now_playing() && ui.get_is_playing() {
                     if let Some(bands) = android_bridge::get_visualizer_bands() {
                         for (i, lvl) in bands.iter().enumerate() {
-                            model.set_row_data(i, VisualizerBand { level: *lvl });
+                            let safe = if lvl.is_finite() {
+                                lvl.clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            model.set_row_data(i, VisualizerBand { level: safe });
                         }
                     }
                 } else {
                     for i in 0..24 {
-                        let next = VisualizerBand {
-                            level: model.row_data(i).map(|b| b.level * 0.80).unwrap_or(0.0),
-                        };
-                        model.set_row_data(i, next);
+                        let cur = model.row_data(i).map(|b| b.level).unwrap_or(0.0);
+                        if cur > 0.0 {
+                            let next_level = if cur < 0.002 { 0.0 } else { cur * 0.80 };
+                            model.set_row_data(i, VisualizerBand { level: next_level });
+                        }
                     }
                 }
             },
@@ -1438,6 +1747,19 @@ pub extern "C" fn android_main(app: slint::android::AndroidApp) {
     }
 
     let _ = ui.run();
+}
+
+/// Gleicht ein JNI-Ergebnis mit dem ursprünglichen Request ab. Unbekannte,
+/// doppelte oder widersprüchliche Ergebnisse verändern Queue und DB nie.
+fn apply_delete_result(state: &mut AppState, result: DeleteResult) -> bool {
+    let Some(pending) = state.pending_delete.get(&result.request_id) else {
+        return false;
+    };
+    if pending.request_id != result.request_id || pending.song_id != result.song_id {
+        return false;
+    }
+    state.pending_delete.remove(&result.request_id);
+    result.confirmed
 }
 
 /// Back-Taste: oberste Ebene schließen, erst die unterste beendet die App.
@@ -1474,6 +1796,9 @@ fn handle_back(ui: &AppWindow, s: &mut AppState) {
 /// Vorkompiliertes Skia (skia-bindings) referenziert `std::__ndk1::__hash_memory`, das in der
 /// libc++ von NDK r29 fehlt (-> UnsatisfiedLinkError beim Laden). Die Funktion wird nur für
 /// prozessinterne Hash-Tabellen genutzt, daher genügt ein konsistenter Hash (FNV-1a).
+///
+/// # Safety
+/// `ptr` muss auf `len` lesbare Bytes zeigen; ein Null-Zeiger ist nur mit `len == 0` gültig.
 #[no_mangle]
 pub unsafe extern "C" fn _ZNSt6__ndk113__hash_memoryEPKvm(ptr: *const u8, len: usize) -> usize {
     let mut h: u64 = 0xcbf29ce484222325;
@@ -1486,4 +1811,3 @@ pub unsafe extern "C" fn _ZNSt6__ndk113__hash_memoryEPKvm(ptr: *const u8, len: u
     }
     h as usize
 }
-

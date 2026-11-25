@@ -15,9 +15,12 @@
 
 # Rust
 rust/target/
+/rust/.tools/
 
 # Kotlin-Buildsessions
 .kotlin/
 
 # Rust-Buildartefakte (regenerierbar via build-rust.ps1)
 /app/src/main/jniLibs/
+/app/src/main/.jniLibs-stage-*/
+/app/src/main/.jniLibs-backup-*/

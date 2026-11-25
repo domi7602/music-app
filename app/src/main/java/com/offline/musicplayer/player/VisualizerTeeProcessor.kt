@@ -152,13 +152,19 @@ class VisualizerTeeProcessor : BaseAudioProcessor() {
         fft(re, im)
 
         val nyquist = sampleRate / 2f
-        val ratio = (MAX_HZ / MIN_HZ).pow(1f / VisualizerData.BANDS)
+        val effectiveMaxHz = min(MAX_HZ, nyquist * 0.95f)
+        if (nyquist <= 0f || effectiveMaxHz <= MIN_HZ) {
+            VisualizerData.push(FloatArray(VisualizerData.BANDS))
+            return
+        }
+        val ratio = (effectiveMaxHz / MIN_HZ).pow(1f / VisualizerData.BANDS)
         val out = FloatArray(VisualizerData.BANDS)
+        val halfN = N / 2
         var edgeHz = MIN_HZ
         for (k in 0 until VisualizerData.BANDS) {
             val nextHz = edgeHz * ratio
-            val loBin = max(1, (edgeHz / nyquist * (N / 2)).toInt())
-            val hiBin = min(N / 2, max(loBin + 1, (nextHz / nyquist * (N / 2)).toInt()))
+            val loBin = (edgeHz / nyquist * halfN).toInt().coerceIn(1, halfN - 1)
+            val hiBin = (nextHz / nyquist * halfN).toInt().coerceIn(loBin + 1, halfN)
             var mag = 0f
             for (b in loBin until hiBin) {
                 mag += sqrt(re[b] * re[b] + im[b] * im[b])
@@ -166,7 +172,7 @@ class VisualizerTeeProcessor : BaseAudioProcessor() {
             mag /= (hiBin - loBin) * (N / 2f) // ~0..1 pro Bin (Fenster-Gain vernachlässigt)
             val db = 20f * log10(mag + 1e-9f)
             val norm = (db - FLOOR_DB) / (CEIL_DB - FLOOR_DB)
-            out[k] = min(1f, max(0f, norm))
+            out[k] = if (norm.isFinite()) norm.coerceIn(0f, 1f) else 0f
             edgeHz = nextHz
         }
         VisualizerData.push(out)

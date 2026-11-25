@@ -48,6 +48,8 @@ object AudioEffectsController {
             bassBoost = bb
 
             if (eq == null) {
+                // Auch ein ggf. bereits erstelltes BassBoost wieder freigeben (kein Resource-Leak).
+                releaseInternal()
                 _state.value = EqualizerState(available = false)
                 return
             }
@@ -225,6 +227,8 @@ object AudioEffectsController {
         synchronized(lock) {
             releaseInternal()
             currentSessionId = 0
+            // UI-Zustand zurücksetzen, damit kein veraltetes available=true nach Service-Destroy stehen bleibt.
+            _state.value = EqualizerState(available = false)
         }
     }
 

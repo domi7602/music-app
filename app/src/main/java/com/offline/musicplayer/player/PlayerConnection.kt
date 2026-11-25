@@ -25,6 +25,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+data class QueueSnapshotItem(
+    val index: Int,
+    val mediaId: String,
+    val title: String,
+    val artist: String,
+    val isCurrent: Boolean
+)
+
 data class PlaybackUiState(
     val currentMediaId: String? = null,
     val currentUri: String? = null,
@@ -32,6 +40,7 @@ data class PlaybackUiState(
     val currentArtist: String? = null,
     val currentAlbum: String? = null,
     val queueMediaIds: List<String> = emptyList(),
+    val queueItems: List<QueueSnapshotItem> = emptyList(),
     val currentQueueIndex: Int = -1,
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
@@ -125,20 +134,28 @@ class PlayerConnection(context: Context) {
         hasExplicitPlayback = true
     }
 
-    fun playSongs(songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false) {
+    fun playSongs(
+        songs: List<Song>,
+        startIndex: Int = 0,
+        shuffle: Boolean? = null,
+        startPosMs: Long = 0L
+    ) {
         if (songs.isEmpty()) return
         hasExplicitPlayback = true
 
         withController { player ->
             val safeIndex = startIndex.coerceIn(0, songs.lastIndex)
             val mediaItems = songs.map { it.toMediaItem() }
-            player.shuffleModeEnabled = shuffle
-            val chosenIndex = if (shuffle && startIndex == 0) {
+            // shuffle == null erhält den aktuell vom Nutzer gewählten Shuffle-Modus.
+            if (shuffle != null) {
+                player.shuffleModeEnabled = shuffle
+            }
+            val chosenIndex = if (shuffle == true && startIndex == 0) {
                 songs.indices.random()
             } else {
                 safeIndex
             }
-            player.setMediaItems(mediaItems, chosenIndex, 0L)
+            player.setMediaItems(mediaItems, chosenIndex, startPosMs.coerceAtLeast(0L))
             player.prepare()
             player.play()
             syncFromPlayer(player)
@@ -179,15 +196,17 @@ class PlayerConnection(context: Context) {
 
         val saved = PlaybackStateStore.loadState(appContext) ?: return
         val byId = allSongs.associateBy { it.id }
-        val restoredSongs = saved.queueSongIds.mapNotNull { byId[it] }
-        if (restoredSongs.isEmpty()) return
-
-        val targetId = saved.queueSongIds.getOrNull(saved.currentIndex)
-        val restoredIndex = if (targetId != null) {
-            restoredSongs.indexOfFirst { it.id == targetId }.takeIf { it >= 0 } ?: 0
-        } else {
-            0
+        val restoredSongs = ArrayList<Song>(saved.queueSongIds.size)
+        var restoredIndex = 0
+        saved.queueSongIds.forEachIndexed { idx, songId ->
+            val song = byId[songId] ?: return@forEachIndexed
+            // Positionsbasiertes Mapping statt indexOfFirst(): korrekt auch bei doppelten Songs.
+            if (idx == saved.currentIndex) {
+                restoredIndex = restoredSongs.size
+            }
+            restoredSongs.add(song)
         }
+        if (restoredSongs.isEmpty()) return
 
         val action: (MediaController) -> Unit = { player ->
             if (player.mediaItemCount == 0 && !hasExplicitPlayback) {
@@ -242,30 +261,54 @@ class PlayerConnection(context: Context) {
         if (!player.isPlaying) player.play()
     }
 
-    /** Aktuelles Queue-Item entfernen (Media3 rückt automatisch zum Nächsten).
-     *  Wird nach einer bestätigten nativen Löschung gerufen, damit der tote
-     *  Slot nicht in der Queue liegen bleibt. */
+    /** Alle Queue-Slots mit genau dieser Media-ID entfernen (rückwärts, um Indizes stabil zu halten).
+     *  Verhindert, dass bei einem Track-Wechsel während des Delete-Dialogs der falsche Track fliegt. */
+    fun removeQueueItemsByMediaId(mediaId: String) {
+        withController { player ->
+            var removed = false
+            for (idx in player.mediaItemCount - 1 downTo 0) {
+                if (player.getMediaItemAt(idx).mediaId == mediaId) {
+                    player.removeMediaItems(idx, idx + 1)
+                    removed = true
+                }
+            }
+            if (removed) {
+                syncFromPlayer(player)
+                PlaybackStateStore.persistFromPlayer(
+                    appContext,
+                    player,
+                    clearQueueWhenEmpty = player.mediaItemCount == 0
+                )
+            }
+        }
+    }
+
+    /** Aktuelles Queue-Item entfernen (Fallback-Kompatibilität). */
     fun removeCurrentQueueItem() {
         val player = controller ?: return
         val idx = player.currentMediaItemIndex
         if (idx >= 0 && idx < player.mediaItemCount) {
             player.removeMediaItems(idx, idx + 1)
+            syncFromPlayer(player)
+            PlaybackStateStore.persistFromPlayer(
+                appContext,
+                player,
+                clearQueueWhenEmpty = player.mediaItemCount == 0
+            )
         }
     }
 
-    /** Queue als JSON für die Rust-UI (Aufruf NUR auf dem Main-Thread). */
+    /** Threadsicherer Queue-Snapshot aus dem StateFlow (kein Main-Thread-Blockieren nötig). */
     fun queueItemsJson(): String {
-        val player = controller ?: return "[]"
-        val current = player.currentMediaItemIndex
+        val items = _state.value.queueItems
         val arr = JSONArray()
-        for (i in 0 until player.mediaItemCount) {
-            val mi = player.getMediaItemAt(i) ?: continue
+        for (item in items) {
             arr.put(
                 JSONObject()
-                    .put("index", i)
-                    .put("title", mi.mediaMetadata.title?.toString() ?: mi.mediaId)
-                    .put("artist", mi.mediaMetadata.artist?.toString() ?: "")
-                    .put("isCurrent", i == current)
+                    .put("index", item.index)
+                    .put("title", item.title)
+                    .put("artist", item.artist)
+                    .put("isCurrent", item.isCurrent)
             )
         }
         return arr.toString()
@@ -285,6 +328,12 @@ class PlayerConnection(context: Context) {
         val player = controller ?: return
         if (index in 0 until player.mediaItemCount) {
             player.removeMediaItems(index, index + 1)
+            syncFromPlayer(player)
+            PlaybackStateStore.persistFromPlayer(
+                appContext,
+                player,
+                clearQueueWhenEmpty = player.mediaItemCount == 0
+            )
         }
     }
 
@@ -323,21 +372,46 @@ class PlayerConnection(context: Context) {
     }
 
     fun toggleShuffle() {
-        val player = controller ?: return
-        player.shuffleModeEnabled = !player.shuffleModeEnabled
-        syncFromPlayer(player)
-        PlaybackStateStore.persistFromPlayer(appContext, player)
+        withController { player ->
+            player.shuffleModeEnabled = !player.shuffleModeEnabled
+            syncFromPlayer(player)
+            PlaybackStateStore.persistFromPlayer(appContext, player)
+        }
+    }
+
+    fun setShuffleEnabled(enabled: Boolean) {
+        _state.value = _state.value.copy(shuffleEnabled = enabled)
+        withController { player ->
+            if (player.shuffleModeEnabled != enabled) {
+                player.shuffleModeEnabled = enabled
+            }
+            syncFromPlayer(player)
+            PlaybackStateStore.persistFromPlayer(appContext, player)
+        }
     }
 
     fun cycleRepeatMode() {
-        val player = controller ?: return
-        player.repeatMode = when (player.repeatMode) {
-            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-            else -> Player.REPEAT_MODE_OFF
+        withController { player ->
+            player.repeatMode = when (player.repeatMode) {
+                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                else -> Player.REPEAT_MODE_OFF
+            }
+            syncFromPlayer(player)
+            PlaybackStateStore.persistFromPlayer(appContext, player)
         }
-        syncFromPlayer(player)
-        PlaybackStateStore.persistFromPlayer(appContext, player)
+    }
+
+    fun setRepeatMode(mode: RepeatModeOption) {
+        _state.value = _state.value.copy(repeatMode = mode)
+        withController { player ->
+            val target = PlaybackStateStore.playerRepeatFromOption(mode)
+            if (player.repeatMode != target) {
+                player.repeatMode = target
+            }
+            syncFromPlayer(player)
+            PlaybackStateStore.persistFromPlayer(appContext, player)
+        }
     }
 
     fun playQueueIndex(index: Int) {
@@ -385,7 +459,11 @@ class PlayerConnection(context: Context) {
         if (index !in 0 until player.mediaItemCount) return
         player.removeMediaItem(index)
         syncFromPlayer(player)
-        PlaybackStateStore.persistFromPlayer(appContext, player)
+        PlaybackStateStore.persistFromPlayer(
+            appContext,
+            player,
+            clearQueueWhenEmpty = player.mediaItemCount == 0
+        )
     }
 
     private fun startProgressPolling() {
@@ -414,8 +492,22 @@ class PlayerConnection(context: Context) {
     }
 
     private fun syncFromPlayer(player: Player) {
-        val queueIds = (0 until player.mediaItemCount).map { idx ->
-            player.getMediaItemAt(idx).mediaId
+        val count = player.mediaItemCount
+        val currentIdx = player.currentMediaItemIndex
+        val queueIds = ArrayList<String>(count)
+        val queueItems = ArrayList<QueueSnapshotItem>(count)
+        for (idx in 0 until count) {
+            val mi = player.getMediaItemAt(idx)
+            queueIds.add(mi.mediaId)
+            queueItems.add(
+                QueueSnapshotItem(
+                    index = idx,
+                    mediaId = mi.mediaId,
+                    title = mi.mediaMetadata.title?.toString() ?: mi.mediaId,
+                    artist = mi.mediaMetadata.artist?.toString() ?: "",
+                    isCurrent = idx == currentIdx
+                )
+            )
         }
         val currentItem = player.currentMediaItem
 
@@ -426,7 +518,8 @@ class PlayerConnection(context: Context) {
             currentArtist = currentItem?.mediaMetadata?.artist?.toString(),
             currentAlbum = currentItem?.mediaMetadata?.albumTitle?.toString(),
             queueMediaIds = queueIds,
-            currentQueueIndex = player.currentMediaItemIndex,
+            queueItems = queueItems,
+            currentQueueIndex = if (count > 0) currentIdx else -1,
             isPlaying = player.isPlaying,
             positionMs = player.currentPosition.coerceAtLeast(0L),
             durationMs = player.duration.takeIf { it > 0L } ?: 0L,

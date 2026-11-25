@@ -1,4 +1,4 @@
-use crate::models::{EqualizerState, PlaybackSnapshot, Song};
+use crate::models::{DeleteResult, EqualizerState, PlaybackSnapshot, Song};
 use jni::objects::{JByteArray, JClass, JFloatArray, JObject, JString, JValue};
 use jni::{JNIEnv, JavaVM};
 use log::error;
@@ -10,7 +10,9 @@ where
 {
     let ctx = ndk_context::android_context();
     let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }.ok()?;
-    let mut env = vm.attach_current_thread_permanently().ok()?;
+    // AttachGuard statt attach_current_thread_permanently: nutzt für bereits angehängte
+    // Threads GetEnv und ruft bei Thread-Exit (Scan-Threads, Cover-Worker) sauber DetachCurrentThread auf.
+    let mut env = vm.attach_current_thread().ok()?;
     let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
 
     // Important: Do NOT drop `activity` as a local ref if it's the global ref from ndk_context.
@@ -32,7 +34,10 @@ where
     result.ok()
 }
 
-fn find_bridge_class<'a>(env: &mut JNIEnv<'a>, context: &JObject) -> jni::errors::Result<JClass<'a>> {
+fn find_bridge_class<'a>(
+    env: &mut JNIEnv<'a>,
+    context: &JObject,
+) -> jni::errors::Result<JClass<'a>> {
     // Native threads attached to JVM use the bootstrap classloader unless we use the app's ClassLoader.
     let class_loader = env
         .call_method(context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
@@ -288,12 +293,7 @@ pub fn get_playback_snapshot() -> Option<PlaybackSnapshot> {
     let json_str = with_env(|env, ctx| {
         let cls = find_bridge_class(env, ctx)?;
         let res = env
-            .call_static_method(
-                cls,
-                "getPlaybackSnapshotJson",
-                "()Ljava/lang/String;",
-                &[],
-            )?
+            .call_static_method(cls, "getPlaybackSnapshotJson", "()Ljava/lang/String;", &[])?
             .l()?;
         jstring_to_rust(env, res)
     })?;
@@ -307,12 +307,7 @@ pub fn get_equalizer_state() -> EqualizerState {
     let json_str = with_env(|env, ctx| {
         let cls = find_bridge_class(env, ctx)?;
         let res = env
-            .call_static_method(
-                cls,
-                "getEqualizerStateJson",
-                "()Ljava/lang/String;",
-                &[],
-            )?
+            .call_static_method(cls, "getEqualizerStateJson", "()Ljava/lang/String;", &[])?
             .l()?;
         jstring_to_rust(env, res)
     })
@@ -349,10 +344,15 @@ pub fn set_eq_band(index: i32, level_mb: i32) {
     });
 }
 
-pub fn remove_current_queue_item() {
+pub fn remove_queue_items_by_song_id(song_id: i64) {
     let _ = with_env(|env, ctx| {
         let cls = find_bridge_class(env, ctx)?;
-        env.call_static_method(cls, "removeCurrentQueueItem", "()V", &[])?;
+        env.call_static_method(
+            cls,
+            "removeQueueItemsBySongId",
+            "(J)V",
+            &[JValue::Long(song_id)],
+        )?;
         Ok(())
     });
 }
@@ -423,7 +423,12 @@ pub fn restore_queue(songs: &[Song]) {
     let _ = with_env(|env, ctx| {
         let cls = find_bridge_class(env, ctx)?;
         let jjson = env.new_string(&json)?;
-        env.call_static_method(cls, "restoreQueue", "(Ljava/lang/String;)V", &[JValue::Object(&jjson)])?;
+        env.call_static_method(
+            cls,
+            "restoreQueue",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&jjson)],
+        )?;
         Ok(())
     });
 }
@@ -463,7 +468,12 @@ pub fn play_external_uri(uri: &str) {
     let _ = with_env(|env, ctx| {
         let cls = find_bridge_class(env, ctx)?;
         let juri = env.new_string(uri)?;
-        env.call_static_method(cls, "playExternalUri", "(Ljava/lang/String;)V", &[JValue::Object(&juri)])?;
+        env.call_static_method(
+            cls,
+            "playExternalUri",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&juri)],
+        )?;
         Ok(())
     });
 }
@@ -494,43 +504,56 @@ pub fn get_visualizer_bands() -> Option<[f32; 24]> {
     })
 }
 
-/// Native Track-Löschung anfordern: Android 10+ zeigt darauf den
-/// System-Bestätigungsdialog (MediaStore.createDeleteRequest) — die App
-/// selbst löscht nichts, sie startet nur den Request. Die Activity kommt
-/// aus dem ndk-Context (wie bei requestAudioPermission); der App-Context
-/// könnte startIntentSenderForResult nicht starten.
-pub fn request_delete_track(uri: &str) {
-    let _ = with_env(|env, ctx| {
-        let cls = find_bridge_class(env, ctx)?;
-        let juri = env.new_string(uri)?;
-        env.call_static_method(
-            cls,
-            "requestDeleteTrack",
-            "(Landroid/content/Context;Ljava/lang/String;)V",
-            &[JValue::Object(ctx), JValue::Object(&juri)],
-        )?;
-        Ok(())
-    });
-}
-
-/// True, sobald der System-Dialog bestätigt wurde (einmalig; danach clear).
-pub fn peek_delete_result() -> bool {
+/// True ab Android 11 (API 30+), wo MediaStore.createDeleteRequest selbst
+/// den System-Bestätigungsdialog anzeigt (spart doppeltes Nachfragen).
+pub fn has_system_delete_dialog() -> bool {
     with_env(|env, ctx| {
         let cls = find_bridge_class(env, ctx)?;
         let res = env
-            .call_static_method(cls, "peekDeleteResult", "()Z", &[])?
+            .call_static_method(cls, "hasSystemDeleteDialog", "()Z", &[])?
             .z()?;
         Ok(res)
     })
     .unwrap_or(false)
 }
 
-pub fn clear_delete_result() {
-    let _ = with_env(|env, ctx| {
+/// Native Track-Löschung anfordern. requestId und songId bleiben bei allen
+/// Android-Pfaden erhalten; Kotlin serialisiert überlappende Activity-Requests.
+/// Der App-Context kann keinen System-Dialog starten, deshalb nutzt die Bridge
+/// intern die von MainActivity registrierte Activity.
+pub fn request_delete_track(uri: &str, request_id: i64, song_id: i64) -> bool {
+    with_env(|env, ctx| {
         let cls = find_bridge_class(env, ctx)?;
-        env.call_static_method(cls, "clearDeleteResult", "()V", &[])?;
+        let juri = env.new_string(uri)?;
+        env.call_static_method(
+            cls,
+            "requestDeleteTrack",
+            "(Landroid/content/Context;Ljava/lang/String;JJ)V",
+            &[
+                JValue::Object(ctx),
+                JValue::Object(&juri),
+                JValue::Long(request_id),
+                JValue::Long(song_id),
+            ],
+        )?;
         Ok(())
-    });
+    })
+    .is_some()
+}
+
+/// Entfernt genau ein korreliertes Ergebnis. Leerer String bedeutet: noch keines da.
+pub fn take_delete_result() -> Option<DeleteResult> {
+    let json_str = with_env(|env, ctx| {
+        let cls = find_bridge_class(env, ctx)?;
+        let res = env
+            .call_static_method(cls, "takeDeleteResultJson", "()Ljava/lang/String;", &[])?
+            .l()?;
+        jstring_to_rust(env, res)
+    })?;
+    if json_str.is_empty() {
+        return None;
+    }
+    serde_json::from_str(&json_str).ok()
 }
 
 /// Back-Taste: MainActivity.dispatchKeyEvent konsumiert KEYCODE_BACK nur und

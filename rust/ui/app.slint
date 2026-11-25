@@ -1,4 +1,4 @@
-import { LineEdit, ListView, ScrollView, Slider, Switch } from "std-widgets.slint";
+import { LineEdit, ListView, ScrollView, Switch } from "std-widgets.slint";
 
 // Zentrales Theme — alle Farben als Rollen-Tokens. in-out, damit eine
 // kommende Settings-Seite Akzent/Theme zur Laufzeit schalten kann.
@@ -102,7 +102,7 @@ export global I18n {
 }
 
 export struct SongItem {
-    id: int,
+    id: string,
     title: string,
     artist: string,
     album: string,
@@ -118,7 +118,7 @@ export struct AlbumItem {
     name: string,
     artist: string,
     song-count: int,
-    cover-song-id: int,
+    cover-song-id: string,
     cover: image,
     has-cover: bool,
 }
@@ -136,7 +136,7 @@ export struct FolderItem {
 }
 
 export struct PlaylistItem {
-    id: int,
+    id: string,
     name: string,
     song-count: int,
 }
@@ -340,6 +340,69 @@ component IconButton inherits Rectangle {
     }
 }
 
+// Custom-Slider ohne Overwritten-Binding (wie Seek-Bar): Preset-Wechsel
+// verschieben den Regler zuverlässig mit; beim Ziehen liefert drag-value
+// Live-Feedback für die dB-/Prozent-Anzeige.
+component EqSlider inherits Rectangle {
+    in property <int> min-val: -1500;
+    in property <int> max-val: 1500;
+    in property <int> value: 0;
+    out property <bool> dragging: false;
+    out property <int> drag-value: 0;
+    callback released(int);
+
+    property <int> display-val: dragging ? drag-value : value;
+    property <float> ratio: min(1, max(0, (display-val - min-val) / max(1, max-val - min-val)));
+
+    height: 28px;
+    // Track
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.border;
+    }
+    // Fortschritt
+    Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.accent;
+        width: parent.width * root.ratio;
+    }
+    // Griff
+    Rectangle {
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: Theme.on-accent;
+        y: (parent.height - self.height) / 2;
+        x: (parent.width - self.width) * root.ratio;
+    }
+    TouchArea {
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down) {
+                root.dragging = true;
+            }
+            if (root.dragging && (ev.kind == PointerEventKind.down || ev.kind == PointerEventKind.move)) {
+                root.drag-value = round(
+                    root.min-val + min(1, max(0, self.mouse-x / max(1px, self.width))) * (root.max-val - root.min-val)
+                );
+            }
+            if (ev.kind == PointerEventKind.up) {
+                if (root.dragging) {
+                    root.released(root.drag-value);
+                }
+                root.dragging = false;
+            }
+            if (ev.kind == PointerEventKind.cancel) {
+                root.dragging = false;
+            }
+        }
+    }
+}
+
 component SongRow inherits Rectangle {
     in property <SongItem> song;
     in property <bool> is-current: false;
@@ -348,6 +411,7 @@ component SongRow inherits Rectangle {
     callback favorite-clicked();
     callback add-to-playlist-clicked();
     callback remove-clicked();
+    callback delete-clicked();
     callback cover-needed();
 
     init => {
@@ -359,6 +423,12 @@ component SongRow inherits Rectangle {
     background: is-current ? Theme.current : (ta.pressed ? Theme.surface-2 : Theme.surface);
     border-width: is-current ? 1px : 0px;
     border-color: Theme.accent;
+
+    // Hintergrund-TouchArea liegt HINTER dem HorizontalLayout, damit Herz- und
+    // Playlist-Buttons ihre volle Fläche ohne Überlappung behalten.
+    ta := TouchArea {
+        clicked => { root.play-clicked(); }
+    }
 
     HorizontalLayout {
         padding: 10px;
@@ -415,50 +485,61 @@ component SongRow inherits Rectangle {
             }
         }
 
-        // Favorite button
-        Rectangle {
-            width: 34px;
-            height: 48px;
-            HeartIcon {
-                filled: song.is-favorite;
-                icon-color: song.is-favorite ? Theme.heart : Theme.text-5;
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-            }
-            TouchArea {
-                clicked => { root.favorite-clicked(); }
-            }
-        }
+        // 3 kompakte Aktions-Buttons: Favorit, +Playlist/Entfernen, Löschen
+        HorizontalLayout {
+            spacing: 2px;
 
-        // Add to playlist or Remove
-        Rectangle {
-            width: 32px;
-            height: 48px;
-            Text {
-                text: show-remove ? "x" : "+";
-                color: show-remove ? Theme.danger : Theme.text-3;
-                font-size: 18px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            // 1. Favorite button
+            Rectangle {
+                width: 32px;
+                height: 48px;
+                HeartIcon {
+                    filled: song.is-favorite;
+                    icon-color: song.is-favorite ? Theme.heart : Theme.text-5;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+                TouchArea {
+                    clicked => { root.favorite-clicked(); }
+                }
             }
-            TouchArea {
-                clicked => {
-                    if (show-remove) {
-                        root.remove-clicked();
-                    } else {
-                        root.add-to-playlist-clicked();
+
+            // 2. Add to playlist or Remove from playlist
+            Rectangle {
+                width: 30px;
+                height: 48px;
+                Text {
+                    text: show-remove ? "x" : "+";
+                    color: show-remove ? Theme.danger : Theme.text-3;
+                    font-size: 18px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                TouchArea {
+                    clicked => {
+                        if (show-remove) {
+                            root.remove-clicked();
+                        } else {
+                            root.add-to-playlist-clicked();
+                        }
                     }
                 }
             }
-        }
-    }
 
-    ta := TouchArea {
-        x: 0px;
-        y: 0px;
-        width: parent.width - 78px;
-        height: parent.height;
-        clicked => { root.play-clicked(); }
+            // 3. Delete track from device (mit Bestätigungs-Dialog)
+            Rectangle {
+                width: 32px;
+                height: 48px;
+                TrashIcon {
+                    icon-color: Theme.text-4;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+                TouchArea {
+                    clicked => { root.delete-clicked(); }
+                }
+            }
+        }
     }
 }
 
@@ -482,11 +563,14 @@ export component AppWindow inherits Window {
     in-out property <int> sleep-timer-mode: 0;
     in-out property <bool> show-settings: false;
     in-out property <int> accent-index: 0;
+    in-out property <bool> has-system-delete-dialog: false;
     in-out property <bool> show-delete-confirm: false;
+    in-out property <string> pending-delete-song-id: "";
+    in-out property <string> pending-delete-song-title: "";
     // Bestätigungs-Dialog Playlist-Löschung: Der Papierkorb auf einer
     // Playlist-Karte setzt nur diesen Pendenzustand; gelöscht wird
     // ausschließlich nach Bestätigung im Dialog.
-    in-out property <int> pending-delete-playlist-id: -1;
+    in-out property <string> pending-delete-playlist-id: "";
     in-out property <string> pending-delete-playlist-name: "";
     in-out property <bool> show-delete-playlist-confirm: false;
     in-out property <bool> show-queue: false;
@@ -504,8 +588,9 @@ export component AppWindow inherits Window {
     in-out property <[PlaylistItem]> playlists: [];
 
     // Current Playback
+    in-out property <bool> current-song-resolved: false;
     in-out property <bool> has-current-song: false;
-    in-out property <int> current-song-id: -1;
+    in-out property <string> current-song-id: "";
     in-out property <string> current-title: "";
     in-out property <string> current-artist: "";
     in-out property <string> current-album: "";
@@ -560,16 +645,16 @@ export component AppWindow inherits Window {
     callback search-changed(string);
     callback cycle-sort();
     callback toggle-favorites-only();
-    callback request-cover(int /* song_id */);
+    callback request-cover(string /* song_id */);
     callback tab-changed(int);
     callback back-from-detail();
 
-    callback play-song-from-list(int /* song_id */, int /* list_kind: 0=songs,1=detail,2=favorites */);
+    callback play-song-from-list(string /* song_id */, int /* list_kind: 0=songs,1=detail,2=favorites */);
     callback play-all-detail();
     callback open-album(int /* album_id */);
     callback open-artist(string /* name */);
     callback open-folder(string /* path */);
-    callback open-playlist(int /* playlist_id */);
+    callback open-playlist(string /* playlist_id */);
 
     callback toggle-play-pause();
     callback play-next();
@@ -578,7 +663,7 @@ export component AppWindow inherits Window {
     callback toggle-shuffle();
     callback cycle-repeat();
     callback cycle-speed();
-    callback toggle-favorite(int /* song_id */);
+    callback toggle-favorite(string /* song_id */);
 
     callback start-sleep-countdown(int /* minutes */);
     callback start-sleep-end-of-track();
@@ -590,14 +675,14 @@ export component AppWindow inherits Window {
     callback select-eq-preset(int /* index */);
     callback set-bass-boost(int /* strength */);
 
-    callback open-playlist-picker(int /* song_id */);
+    callback open-playlist-picker(string /* song_id */);
     callback create-playlist(string /* name */);
-    callback add-to-playlist(int /* playlist_id */);
-    callback remove-from-current-playlist(int /* song_id */);
-    callback delete-playlist(int /* playlist_id */);
+    callback add-to-playlist(string /* playlist_id */);
+    callback remove-from-current-playlist(string /* song_id */);
+    callback delete-playlist(string /* playlist_id */);
     callback set-accent(int /* palette_index */);
     callback set-language(int /* 0 = DE, 1 = EN */);
-    callback delete-current-track();
+    callback delete-track(string /* song_id */);
     callback open-queue();
     callback move-queue-item(int, int);
     callback remove-queue-item(int);
@@ -606,7 +691,7 @@ export component AppWindow inherits Window {
     // Main Layout
     VerticalLayout {
         padding-top: 36px; // status bar safe spacing
-        padding-bottom: 16px;
+        padding-bottom: 0px; // Bottom-Bar füllt safe-area-insets.bottom direkt aus
         spacing: 0px;
 
         // Top Header — schlank ohne Wortmarke: Titelanzahl links, Aktionen rechts
@@ -631,8 +716,9 @@ export component AppWindow inherits Window {
                     alignment: end;
 
                     ActionChip {
-                        label: sleep-timer-active ? sleep-timer-label : "Timer";
-                        active: sleep-timer-active;
+                        label: root.sleep-timer-mode == 1 ? root.sleep-timer-label
+                            : (root.sleep-timer-mode == 2 ? I18n.sleep-end : "Timer");
+                        active: root.sleep-timer-mode > 0;
                         clicked => { root.show-sleep-timer = true; }
                     }
                     ActionChip {
@@ -802,6 +888,15 @@ export component AppWindow inherits Window {
                         favorite-clicked => { root.toggle-favorite(song.id); }
                         add-to-playlist-clicked => { root.open-playlist-picker(song.id); }
                         remove-clicked => { root.remove-from-current-playlist(song.id); }
+                        delete-clicked => {
+                            if (root.has-system-delete-dialog) {
+                                root.delete-track(song.id);
+                            } else {
+                                root.pending-delete-song-id = song.id;
+                                root.pending-delete-song-title = song.title;
+                                root.show-delete-confirm = true;
+                            }
+                        }
                     }
                 }
             }
@@ -820,6 +915,15 @@ export component AppWindow inherits Window {
                         cover-needed => { root.request-cover(song.id); }
                         favorite-clicked => { root.toggle-favorite(song.id); }
                         add-to-playlist-clicked => { root.open-playlist-picker(song.id); }
+                        delete-clicked => {
+                            if (root.has-system-delete-dialog) {
+                                root.delete-track(song.id);
+                            } else {
+                                root.pending-delete-song-id = song.id;
+                                root.pending-delete-song-title = song.title;
+                                root.show-delete-confirm = true;
+                            }
+                        }
                     }
                 }
             }
@@ -871,7 +975,7 @@ export component AppWindow inherits Window {
                                     overflow: elide;
                                 }
                                 Text {
-                                    text: album.artist + " • " + album.song-count + " Titel";
+                                    text: album.artist + " • " + album.song-count + " " + I18n.unit-songs;
                                     color: Theme.text-4;
                                     font-size: 12px;
                                     overflow: elide;
@@ -910,7 +1014,7 @@ export component AppWindow inherits Window {
                                     overflow: elide;
                                 }
                                 Text {
-                                    text: artist.album-count + " Alben • " + artist.song-count + " Titel";
+                                    text: artist.album-count + " " + I18n.tab-albums + " • " + artist.song-count + " " + I18n.unit-songs;
                                     color: Theme.text-4;
                                     font-size: 12px;
                                 }
@@ -948,7 +1052,7 @@ export component AppWindow inherits Window {
                                     overflow: elide;
                                 }
                                 Text {
-                                    text: folder.song-count + " Titel • " + folder.path;
+                                    text: folder.song-count + " " + I18n.unit-songs + " • " + folder.path;
                                     color: Theme.text-4;
                                     font-size: 11px;
                                     overflow: elide;
@@ -996,6 +1100,13 @@ export component AppWindow inherits Window {
                             height: 60px;
                             border-radius: 12px;
                             background: Theme.surface;
+
+                            // Hintergrund-TouchArea vor dem HorizontalLayout, damit der
+                            // Papierkorb-Button volle Priorität behält.
+                            TouchArea {
+                                clicked => { root.open-playlist(pl.id); }
+                            }
+
                             HorizontalLayout {
                                 padding: 12px;
                                 spacing: 10px;
@@ -1007,9 +1118,10 @@ export component AppWindow inherits Window {
                                         color: Theme.text-1;
                                         font-size: 15px;
                                         font-weight: 600;
+                                        overflow: elide;
                                     }
                                     Text {
-                                        text: pl.song-count + " Titel";
+                                        text: pl.song-count + " " + I18n.unit-songs;
                                         color: Theme.text-4;
                                         font-size: 12px;
                                     }
@@ -1032,13 +1144,6 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
-                            TouchArea {
-                                x: 0px;
-                                y: 0px;
-                                width: parent.width - 44px;
-                                height: parent.height;
-                                clicked => { root.open-playlist(pl.id); }
-                            }
                         }
                     }
                 }
@@ -1058,111 +1163,45 @@ export component AppWindow inherits Window {
                         cover-needed => { root.request-cover(song.id); }
                         favorite-clicked => { root.toggle-favorite(song.id); }
                         add-to-playlist-clicked => { root.open-playlist-picker(song.id); }
+                        delete-clicked => {
+                            if (root.has-system-delete-dialog) {
+                                root.delete-track(song.id);
+                            } else {
+                                root.pending-delete-song-id = song.id;
+                                root.pending-delete-song-title = song.title;
+                                root.show-delete-confirm = true;
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // Mini-Player Bar
+        // Mini-Player Bar — etwas höher/fülliger, schließt bündig an die Bottom-Bar an
         if has-current-song: Rectangle {
-            height: 64px;
+            height: 78px;
             // Pressed-Feedback beim Antippen (öffnet das Overlay)
             background: mini-ta.pressed ? Theme.surface-2 : Theme.mini;
             border-width: 1px;
             border-color: Theme.border-mini;
 
-            HorizontalLayout {
-                padding-left: 14px;
-                padding-right: 14px;
-                spacing: 12px;
-
-                Rectangle {
-                    width: 44px;
-                    height: 44px;
-                    y: 10px;
-                    border-radius: 8px;
-                    background: Theme.placeholder;
-                    clip: true;
-                    if current-has-cover: Image {
-                        source: current-cover;
-                        width: 44px;
-                        height: 44px;
-                        image-fit: cover;
-                    }
-                    if !current-has-cover: NoteIcon {
-                        icon-color: Theme.accent-2;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                    }
-                }
-
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    alignment: center;
-                    Text {
-                        text: current-title;
-                        color: Theme.text-1;
-                        font-size: 14px;
-                        font-weight: 600;
-                        overflow: elide;
-                    }
-                    Text {
-                        text: current-artist;
-                        color: Theme.text-3;
-                        font-size: 12px;
-                        overflow: elide;
-                    }
-                }
-
-                Rectangle {
-                    width: 40px;
-                    if is-playing: PauseIcon {
-                        icon-color: Theme.on-accent;
-                        width: 20px; height: 20px;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                    }
-                    if !is-playing: PlayIcon {
-                        icon-color: Theme.on-accent;
-                        width: 20px; height: 20px;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                    }
-                    TouchArea {
-                        clicked => { root.toggle-play-pause(); }
-                    }
-                }
-
-                Rectangle {
-                    width: 36px;
-                    NextIcon {
-                        icon-color: Theme.text-2;
-                        width: 20px; height: 20px;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                    }
-                    TouchArea {
-                        clicked => { root.play-next(); }
-                    }
-                }
-            }
-
+            // Hintergrund-TouchArea liegt HINTER dem HorizontalLayout, damit
+            // Play/Pause- und Next-Button ohne Überlappung Vorrang behalten.
             mini-ta := TouchArea {
-                x: 0px;
-                y: 0px;
-                width: parent.width - 96px;
-                height: parent.height;
-
-                // Swipe-Geste: horizontal wischen = next/prev Track (Feuert
+                // Swipe-Geste: horizontal wischen = next/prev Track (feuert
                 // einmal pro 80px, Re-Anchoring erlaubt Chained-Swipes);
                 // vertikal nach OBEN wischen = Overlay maximieren.
                 // Achsen-Lock beim ersten Überschreiten; ab 24px gilt es als
-                // Wisch (kein Klick).
+                // Wisch (kein Klick). swiping wird erst beim nächsten down /
+                // nach clicked zurückgesetzt (up feuert in Slint VOR clicked!).
                 property <length> anchor-x: -1px;
                 property <length> anchor-y: 0px;
                 property <int> axis: 0;
                 property <bool> swiping: false;
                 moved => {
+                    if (!self.pressed) {
+                        return;
+                    }
                     if (anchor-x < 0px) {
                         anchor-x = self.mouse-x;
                         anchor-y = self.mouse-y;
@@ -1193,26 +1232,116 @@ export component AppWindow inherits Window {
                     }
                 }
                 pointer-event(e) => {
-                    if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                    if (e.kind == PointerEventKind.down) {
+                        anchor-x = self.mouse-x;
+                        anchor-y = self.mouse-y;
+                        axis = 0;
+                        swiping = false;
+                    } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
                         anchor-x = -1px;
                         anchor-y = 0px;
                         axis = 0;
-                        swiping = false;
                     }
                 }
-                clicked => { if (!swiping) { root.show-now-playing = true; } }
+                clicked => {
+                    if (!swiping) {
+                        root.show-now-playing = true;
+                    }
+                    swiping = false;
+                }
+            }
+
+            HorizontalLayout {
+                width: parent.width;
+                height: parent.height;
+                padding-left: 14px;
+                padding-right: 12px;
+                spacing: 12px;
+
+                Rectangle {
+                    width: 54px;
+                    height: 54px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 10px;
+                    background: Theme.placeholder;
+                    clip: true;
+                    if current-has-cover: Image {
+                        source: current-cover;
+                        width: 54px;
+                        height: 54px;
+                        image-fit: cover;
+                    }
+                    if !current-has-cover: NoteIcon {
+                        icon-color: Theme.accent-2;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: current-title;
+                        color: Theme.text-1;
+                        font-size: 15px;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: current-artist;
+                        color: Theme.text-3;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+
+                Rectangle {
+                    width: 44px;
+                    if is-playing: PauseIcon {
+                        icon-color: Theme.on-accent;
+                        width: 22px; height: 22px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    if !is-playing: PlayIcon {
+                        icon-color: Theme.on-accent;
+                        width: 22px; height: 22px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    TouchArea {
+                        clicked => { root.toggle-play-pause(); }
+                    }
+                }
+
+                Rectangle {
+                    width: 40px;
+                    NextIcon {
+                        icon-color: Theme.text-2;
+                        width: 22px; height: 22px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    TouchArea {
+                        clicked => { root.play-next(); }
+                    }
+                }
             }
         }
 
         // Bottom Navigation Bar
         // safe-area-insets.bottom = echte Gestenzone (wird vom Android-Backend über
         // WindowInsets geliefert): Der Balken läuft optisch bis zur Bildschirmkante
-        // durch, aber Labels und Touch-Ziele bleiben in den oberen 54px — sauber
-        // oberhalb der Android-Gestenzone.
+        // durch, aber Labels und Touch-Ziele bleiben exakt oben (y: 0px) in den
+        // oberen 54px — ohne leere Lücke unterhalb des Mini-Players.
         Rectangle {
             height: 54px + root.safe-area-insets.bottom;
             background: Theme.bar;
             HorizontalLayout {
+                x: 0px;
+                y: 0px;
                 width: parent.width;
                 height: 54px;
                 padding-left: 4px;
@@ -1283,6 +1412,9 @@ export component AppWindow inherits Window {
             property <int> axis: 0;
             property <bool> fired: false;
             moved => {
+                if (!self.pressed) {
+                    return;
+                }
                 if (anchor-x < 0px) {
                     anchor-x = self.mouse-x;
                     anchor-y = self.mouse-y;
@@ -1552,11 +1684,11 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // Secondary Controls
+            // Secondary Controls (aufgeräumt: Löschen liegt jetzt als Mülleimer in der Songzeile)
             HorizontalLayout {
                 alignment: center;
                 spacing: 10px;
-                ActionChip {
+                if root.current-song-resolved: ActionChip {
                     label: I18n.favorite;
                     active: current-is-favorite;
                     clicked => { root.toggle-favorite(root.current-song-id); }
@@ -1566,14 +1698,9 @@ export component AppWindow inherits Window {
                     active: root.playback-speed != 1.0;
                     clicked => { root.cycle-speed(); }
                 }
-                ActionChip {
+                if root.current-song-resolved: ActionChip {
                     label: "+ Playlist";
                     clicked => { root.open-playlist-picker(root.current-song-id); }
-                }
-                ActionChip {
-                    label: I18n.delete-track;
-                    destructive: true;
-                    clicked => { root.show-delete-confirm = true; }
                 }
             }
         }
@@ -1733,8 +1860,9 @@ export component AppWindow inherits Window {
                 if eq-available: HorizontalLayout {
                     alignment: start;
                     spacing: 8px;
-                    // Preset-Durchlauf-Chip: tippen = nächstes Preset
-                    // (Bänder springen mit, Slate-Refresh via open-equalizer)
+                    // Preset-Durchlauf-Chip: kein sofortiges open-equalizer() mehr —
+                    // Kotlin mutiert async; Rust setzt den Preset-Namen optimistisch und
+                    // zieht den autoritativen Band-Zustand per EQ-Healing-Timer nach.
                     ActionChip {
                         label: root.eq-preset-name != ""
                             ? (I18n.eq-preset + ": " + root.eq-preset-name)
@@ -1743,7 +1871,6 @@ export component AppWindow inherits Window {
                         clicked => {
                             if (root.eq-preset-count > 0) {
                                 root.select-eq-preset(Math.mod(root.eq-selected-preset + 1, root.eq-preset-count));
-                                root.open-equalizer();
                             }
                         }
                     }
@@ -1758,19 +1885,17 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 alignment: space-between;
                                 Text { text: band.freq-label; color: Theme.text-2; font-size: 12px; }
-                                Text { text: round(band.level-mb / 100) + " dB"; color: Theme.accent-2; font-size: 12px; }
+                                Text {
+                                    text: round((eq-sl.dragging ? eq-sl.drag-value : band.level-mb) / 100) + " dB";
+                                    color: Theme.accent-2;
+                                    font-size: 12px;
+                                }
                             }
-                            Slider {
-                                minimum: root.eq-min-mb;
-                                maximum: root.eq-max-mb;
+                            eq-sl := EqSlider {
+                                min-val: root.eq-min-mb;
+                                max-val: root.eq-max-mb;
                                 value: band.level-mb;
-                                // Kein open-equalizer() hier: Kotlin mutiert async
-                                // (mainHandler.post), ein synchroner Refresh läse
-                                // ALTE Werte zurück und würde das Band-Modell
-                                // überschreiben. Rust setzt die Zeile optimistisch
-                                // in-place und zieht den autoritativen Zustand
-                                // verzögert nach (EQ-Healing im Sync-Timer).
-                                released(val) => { root.set-eq-band(band.index, round(val)); }
+                                released(val) => { root.set-eq-band(band.index, val); }
                             }
                         }
                         if bass-boost-available: VerticalLayout {
@@ -1778,13 +1903,17 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 alignment: space-between;
                                 Text { text: "Bass Boost"; color: Theme.text-2; font-size: 12px; }
-                                Text { text: round(root.bass-boost-strength / 10) + "%"; color: Theme.accent-2; font-size: 12px; }
+                                Text {
+                                    text: round((bb-sl.dragging ? bb-sl.drag-value : root.bass-boost-strength) / 10) + "%";
+                                    color: Theme.accent-2;
+                                    font-size: 12px;
+                                }
                             }
-                            Slider {
-                                minimum: 0;
-                                maximum: 1000;
+                            bb-sl := EqSlider {
+                                min-val: 0;
+                                max-val: 1000;
                                 value: root.bass-boost-strength;
-                                released(val) => { root.set-bass-boost(round(val)); }
+                                released(val) => { root.set-bass-boost(val); }
                             }
                         }
                     }
@@ -1871,7 +2000,7 @@ export component AppWindow inherits Window {
                                 vertical-alignment: center;
                             }
                             Text {
-                                text: pl.song-count + " Titel";
+                                text: pl.song-count + " " + I18n.unit-songs;
                                 color: Theme.text-4;
                                 font-size: 12px;
                                 vertical-alignment: center;
@@ -2073,7 +2202,7 @@ export component AppWindow inherits Window {
                     font-weight: 700;
                 }
                 Text {
-                    text: "'" + root.current-title + "'" + I18n.delete-body-suffix;
+                    text: "'" + root.pending-delete-song-title + "'" + I18n.delete-body-suffix;
                     color: Theme.text-3;
                     font-size: 13px;
                     wrap: word-wrap;
@@ -2091,7 +2220,7 @@ export component AppWindow inherits Window {
                         active: true;
                         clicked => {
                             root.show-delete-confirm = false;
-                            root.delete-current-track();
+                            root.delete-track(root.pending-delete-song-id);
                         }
                     }
                 }

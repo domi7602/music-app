@@ -30,8 +30,24 @@ class MainActivity : NativeActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == AndroidBridge.REQ_DELETE_TRACK) {
-            // System-Bestätigungsdialog für MediaStore.createDeleteRequest
-            AndroidBridge.onDeleteActivityResult(resultCode == RESULT_OK)
+            // Android 11+ (API 30+): System-Bestätigungsdialog für MediaStore.createDeleteRequest
+            AndroidBridge.onDeleteActivityResult(this, resultCode == RESULT_OK)
+        } else if (requestCode == AndroidBridge.REQ_DELETE_TRACK_Q) {
+            // Android 10 (API 29): nach RecoverableSecurityException-Bestätigung erneut löschen
+            AndroidBridge.onDeleteQActivityResult(this, resultCode == RESULT_OK)
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == AndroidBridge.REQ_DELETE_WRITE_PERMISSION) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+            AndroidBridge.onDeleteWritePermissionResult(this, granted)
         }
     }
 

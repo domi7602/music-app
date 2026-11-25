@@ -137,15 +137,33 @@ impl RepeatMode {
     }
 }
 
-/// Container-Default: Einzelne fehlende Snapshot-Felder blockieren den Poll nicht mehr.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteResult {
+    #[serde(rename = "requestId")]
+    pub request_id: i64,
+    #[serde(rename = "songId")]
+    pub song_id: i64,
+    pub confirmed: bool,
+}
+
+/// Container-Default: Ein einzelne fehlende Snapshot-Felder blockieren den Poll nicht mehr.
 /// Die feld-level `default`-Marker der SleepTimer-Felder bleiben redundant erhalten.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct PlaybackSnapshot {
+    #[serde(rename = "hasCurrentItem")]
+    pub has_current_item: bool,
     #[serde(rename = "isPlaying")]
     pub is_playing: bool,
     #[serde(rename = "currentSongId")]
     pub current_song_id: i64,
+    #[serde(rename = "currentTitle")]
+    pub current_title: String,
+    #[serde(rename = "currentArtist")]
+    pub current_artist: String,
+    #[serde(rename = "currentAlbum")]
+    pub current_album: String,
     #[serde(rename = "positionMs")]
     pub position_ms: i64,
     #[serde(rename = "durationMs")]
@@ -161,6 +179,10 @@ pub struct PlaybackSnapshot {
     pub sleep_timer_mode: i32,
     #[serde(rename = "sleepTimerRemainingMs", default)]
     pub sleep_timer_remaining_ms: i64,
+    #[serde(rename = "eqAvailable", default)]
+    pub eq_available: bool,
+    #[serde(rename = "eqEnabled", default)]
+    pub eq_enabled: bool,
 }
 
 /// Ein Queue-Eintrag aus dem MediaController (JSON aus PlayerConnection).
@@ -218,5 +240,43 @@ pub fn format_duration_ms(ms: i64) -> String {
         format!("{hours}:{minutes:02}:{seconds:02}")
     } else {
         format!("{minutes}:{seconds:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn delete_results_require_matching_request_and_song() {
+        let confirmed: DeleteResult =
+            serde_json::from_value(json!({"requestId": 41, "songId": 7, "confirmed": true}))
+                .unwrap();
+        assert_eq!(
+            confirmed,
+            DeleteResult {
+                request_id: 41,
+                song_id: 7,
+                confirmed: true,
+            }
+        );
+
+        let cancelled: DeleteResult =
+            serde_json::from_value(json!({"requestId": 42, "songId": 8, "confirmed": false}))
+                .unwrap();
+        assert!(!cancelled.confirmed);
+
+        assert!(serde_json::from_value::<DeleteResult>(json!({
+            "requestId": 41,
+            "confirmed": true
+        }))
+        .is_err());
+        assert!(serde_json::from_value::<DeleteResult>(json!({
+            "requestId": "41",
+            "songId": 7,
+            "confirmed": true
+        }))
+        .is_err());
     }
 }

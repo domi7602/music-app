@@ -23,8 +23,14 @@ import com.offline.musicplayer.MainActivity
 
 class PlaybackService : MediaSessionService(), SleepTimerHost {
 
+    companion object {
+        private const val ERROR_BUDGET_WINDOW_MS = 30_000L
+    }
+
     private var mediaSession: MediaSession? = null
     private lateinit var player: ExoPlayer
+    private var consecutiveErrors: Int = 0
+    private var lastPlaybackErrorAtMs: Long = 0L
 
     private val playerListener = object : Player.Listener {
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -32,9 +38,11 @@ class PlaybackService : MediaSessionService(), SleepTimerHost {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
-                SleepTimerController.consumeEndOfTrackIfActive()
-            ) {
+            // Bei REPEAT_MODE_ONE feuert ExoPlayer REASON_REPEAT statt REASON_AUTO;
+            // beide markieren ein reguläres Track-Ende für den Sleep-Timer.
+            val isNaturalTrackEnd = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+            if (isNaturalTrackEnd && SleepTimerController.consumeEndOfTrackIfActive()) {
                 player.pause()
             }
         }
@@ -48,21 +56,31 @@ class PlaybackService : MediaSessionService(), SleepTimerHost {
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            // Fehlende Datei / Codec-Fehler: ExoPlayer faellt sonst stumm in
-            // STATE_IDLE, kein Auto-Skip, die Wiedergabe wirkt tot. Naechsten
-            // Track ansteuern und ggf. weiterspielen. Der Sleep-Timer-Consume
-            // laeuft automatisch ueber onMediaItemTransition (REASON_AUTO) und
-            // wird hier bewusst NICHT doppelt ausgefuehrt.
-            Log.w("PlaybackService", "Wiedergabefehler — Auto-Skip zum nächsten Track", error)
-            if (player.hasNextMediaItem()) {
-                // Im Fehlerzustand ist isPlaying bereits false; playWhenReady
-                // haelt die Absicht des Nutzers — beide Flags zusammen ergeben
-                // "vorher aktiv gespielt".
+            // Fehlende Datei / Codec-Fehler: ExoPlayer fällt sonst stumm in
+            // STATE_IDLE. Auto-Skip nur begrenzt ausführen, sonst entsteht bei
+            // aktivem Repeat-Modus oder komplett defekter Queue eine Endlosschleife.
+            // READY/onIsPlayingChanged setzen das Budget nicht zurück: Ein Codec kann
+            // nach jedem Skip erneut READY melden und danach sofort scheitern.
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (lastPlaybackErrorAtMs != 0L && now - lastPlaybackErrorAtMs >= ERROR_BUDGET_WINDOW_MS) {
+                consecutiveErrors = 0
+            }
+            lastPlaybackErrorAtMs = now
+            consecutiveErrors += 1
+            val maxSkips = minOf(player.mediaItemCount.coerceAtLeast(1), 10)
+            Log.w(
+                "PlaybackService",
+                "Wiedergabefehler ($consecutiveErrors/$maxSkips) — prüfe Auto-Skip",
+                error
+            )
+            if (consecutiveErrors < maxSkips && player.hasNextMediaItem()) {
                 val wasPlaying = player.isPlaying || player.playWhenReady
                 player.seekToNextMediaItem()
                 player.prepare()
                 if (wasPlaying) player.play()
             } else {
+                consecutiveErrors = 0
+                lastPlaybackErrorAtMs = 0L
                 player.pause()
             }
         }
