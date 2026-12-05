@@ -44,17 +44,14 @@ Die Benutzeroberfläche ist komplett in **Slint / Rust** umgesetzt (über Native
 - Tracks nativ vom Gerät löschen (ab Android 10 über System-Dialog)
 - Lokale Datenbank `klang_offline.db` für Playlists, Favoriten und Einstellungen
 
-## Screenshots
+## Erste Schritte
 
-> Noch keine Bilder eingebunden. Lege z. B. einen Ordner `fastlane/metadata/android/de-DE/images/phoneScreenshots/` oder `docs/screenshots/` an und verlinke sie hier.
+1. Installiere die selbst gebaute APK auf einem Android-Gerät (siehe Build-Anleitung).
+2. Erteile die Audio-Leseberechtigung, damit die Musikbibliothek eingelesen werden kann.
+3. Wähle Songs, Alben oder Ordner aus und starte die Wiedergabe.
+4. Nutze die Wiedergabe-Benachrichtigung zur Steuerung im Hintergrund.
 
-Beispiel, wenn du später Bilder hast:
-
-```markdown
-![Songs](docs/screenshots/songs.png)
-![Player](docs/screenshots/player.png)
-![Equalizer](docs/screenshots/equalizer.png)
-```
+Der Player verwaltet lokale Audiodateien; er bietet kein Streaming-Abonnement. Die tatsächlich abspielbaren Formate und verfügbaren Audioeffekte hängen von Android und dem Gerät ab.
 
 ## Voraussetzungen
 
@@ -167,6 +164,17 @@ Wichtige Details für Mitwirkende (nicht löschen / nicht umbenennen):
 - Android: `core-ktx`, `kotlinx-coroutines-android`, `guava/listenablefuture` (nur das kleine Modul), Media3-Session/ExoPlayer
 - Bewusst **kein** Compose, **kein** Coil, **kein** Voll-Guava in `app/build.gradle.kts` – das hält die APK schlank.
 
+## Fehlerbehebung
+
+| Problem | Was du prüfen kannst |
+| --- | --- |
+| Bibliothek leer | Audio-Leseberechtigung und Verfügbarkeit der lokalen Dateien |
+| APK startet nicht | Native Bibliothek für die Geräte-ABI unter `app/src/main/jniLibs/` |
+| Wiedergabe stoppt im Hintergrund | Foreground-Service, Benachrichtigungsfreigabe und gerätespezifische Energiesparregeln |
+| Equalizer nicht verfügbar | Unterstützung der Audioeffekte durch Gerät und Audioausgabe |
+
+Dateilöschungen wirken auf die lokalen Audiodateien, nicht nur auf die Bibliotheksansicht. Teste diese Funktion zunächst mit einer Kopie.
+
 ## Mitwirken
 
 1. Issue oder Idee kurz beschreiben.
@@ -174,4 +182,9 @@ Wichtige Details für Mitwirkende (nicht löschen / nicht umbenennen):
 3. Doku und Kommentare auf Deutsch, Code-Bezeichner auf Englisch.
 4. Bei UI-Änderungen in `app.slint` auch Deutsch- und Englisch-Strings in `I18n` pflegen.
 
-Viel Spaß beim Stöbern – und wenn etwas in dieser README fehlt oder unklar ist, öffne gern ein Issue!
+Weitere technische Regeln: [AGENTS.md](AGENTS.md).
+
+## Lizenz
+
+Eine separate Lizenzdatei liegt derzeit nicht im Repository.
+
