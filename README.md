@@ -55,11 +55,21 @@ Der Player verwaltet lokale Audiodateien; er bietet kein Streaming-Abonnement. D
 
 ## Voraussetzungen
 
-- Android Studio (aktuell) mit SDK-Plattform **Android 35**
+- Android Studio (aktuell) mit SDK-Plattform **Android 35** oder das AUR-Paket `android-sdk`
 - JDK **17**
 - Android NDK **r29** (im Skript: `29.0.14206865`)
 - Rust-Toolchain mit `cargo-ndk` für die native Bibliothek
 - Ein Gerät oder Emulator ab **Android 8.0 (API 26)**
+
+Unter Arch/CachyOS:
+
+```bash
+sudo pacman -S --needed jdk17-openjdk android-tools
+cargo install cargo-ndk
+```
+
+`android-tools` liefert `adb`; das Android SDK kommt über Android Studio oder
+das AUR-Paket `android-sdk`.
 
 Geprüfter Stand in diesem Repo:
 
@@ -82,11 +92,14 @@ Unter Windows liegt ein Skript bereit:
 
 Das Skript baut mit `cargo ndk --release` und legt die `.so`-Dateien unter `app/src/main/jniLibs/<abi>/` ab.
 
-Unter Linux / macOS sinngemäß manuell aus dem Ordner `rust/`:
+Unter Linux / macOS baut `./build-android.sh` die native Bibliothek und die APK:
 
 ```bash
-cargo ndk -t arm64-v8a -o ./target/jniLibs-output build --release
-# danach Inhalt nach app/src/main/jniLibs/ kopieren
+./build-android.sh
+# nur arm64:
+ABIS=arm64-v8a ./build-android.sh
+# Release-APK:
+./build-android.sh release
 ```
 
 **2. App bauen:**
@@ -128,6 +141,7 @@ Release:
  │     ├─ library.rs              # Alben, Künstler, Ordner, Filter, Sortierung
  │     └─ models.rs               # Song, Playlist, Queue, EQ-State
  ├─ build-rust.ps1
+ ├─ build-android.sh
  └─ gradle.properties
 ```
 
