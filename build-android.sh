@@ -9,6 +9,8 @@ ABIS="${ABIS:-arm64-v8a x86_64}"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
 export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/29.0.14206865}"
+# Slint-Android-Backend: android.jar explizit setzen; cargo-ndk nutzt sonst eine nicht installierte API-Stufe.
+export ANDROID_JAR="${ANDROID_JAR:-$ANDROID_HOME/platforms/android-35/android.jar}"
 export PATH="$HOME/.cargo/bin:$PATH"
 
 read -r -a ABI_LIST <<< "$ABIS"
